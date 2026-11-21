@@ -37,6 +37,12 @@ export async function nestedRepos(dir: string): Promise<string[]> {
   return found.filter((folder) => !ignored.has(folder) && !tracked.has(folder)).sort();
 }
 
+/** Whether a merge was begun in the folder and not concluded: one that stopped at a conflict. */
+export async function midMerge(dir: string): Promise<boolean> {
+  assertOwnGitDir(dir);
+  return (await git(dir, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0;
+}
+
 /**
  * Commits everything in the folder, on the task's branch. Returns the commit, or null when nothing
  * changed. Completes a merge in progress. If the folder was switched to another branch, the task's

@@ -636,7 +636,7 @@ export class Supervisor {
         this.db,
         (tx) => {
           tx.emit({ kind: 'request_dropped', requestId: request.id, taskId: task.id });
-          decisions.raise(tx, this.db, now, { taskId: task.id, employeeId: employee.id, kind: 'failed', text: `${employee.name}'s run on "${task.title}" could not start: ${reason}`, options: decisions.optionsFor('failed') });
+          decisions.raise(tx, this.db, now, { taskId: task.id, employeeId: employee.id, kind: 'failed', text: `${employee.name}'s run on "${task.title}" could not start: ${reason}`, subject: decisions.notStarted(request), options: decisions.optionsFor('failed') });
         },
         now,
       );

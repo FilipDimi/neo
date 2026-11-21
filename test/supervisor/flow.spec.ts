@@ -892,6 +892,122 @@ describe('integration and landing', () => {
     expect(fileAt(setup.repoPath!, 'team', 'README.md')).toBe('rewritten by Ada and Grace');
   });
 
+  it('merges the parts in over what their lead left in the folder: that is committed first, as work so far', async () => {
+    let integrateTurn = '';
+    // The lead prepares a file before the split and cannot commit it, so the part that needs it makes it again in its own folder.
+    const prepared = proposal([
+      { title: 'Greeting', assigneeId: 'emp1', ownership: ['GREETING.md', 'NOTES.md'], gates: ['greeting'] },
+      { title: 'Farewell', assigneeId: 'emp2', ownership: ['FAREWELL.md'], gates: ['farewell'] },
+    ]);
+    const setup = ledWorld(async (s) => {
+      if (s.mode === 'brief') {
+        s.write('NOTES.md', 'prepared before the split\n');
+        await s.engine('propose_subtasks', prepared);
+      }
+      if (s.mode === 'work') {
+        if (s.who === 'Ada') s.write('NOTES.md', 'prepared before the split\n');
+        s.write(s.who === 'Ada' ? 'GREETING.md' : 'FAREWELL.md', `from ${s.who}\n`);
+        await s.engine('report_done', { summary: `${s.who} wrote the file.` });
+      }
+      if (s.mode === 'review') await s.engine('submit_review', { verdict: 'approve', notes: '', ...looked(s) });
+      if (s.mode === 'integrate') {
+        integrateTurn = s.input.prompt;
+        await s.engine('report_done', { summary: 'Both files are in.' });
+      }
+    });
+    const parent = parentTask(setup.w);
+    await drain(setup);
+    // Git refuses a merge that would write over a file nobody committed: the run must not be one that cannot start.
+    expect(store.openDecisions(setup.w.db)).toEqual([]);
+    expect(integrateTurn).toContain('"Greeting": merged');
+    expect(integrateTurn).toContain('"Farewell": merged');
+    expect(integrateTurn).toMatch(/committed first/);
+    expect(store.getTask(setup.w.db, parent.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    expect(fileAt(setup.repoPath!, 'team', 'NOTES.md')).toBe('prepared before the split');
+    expect(fileAt(setup.repoPath!, 'team', 'GREETING.md')).toBe('from Ada');
+  });
+
+  it('gives the lead the conflict when a part changed a file the lead had changed in the folder and not committed', async () => {
+    const turns: string[] = [];
+    const parts = proposal([{ title: 'Readme', assigneeId: 'emp1', ownership: ['README.md'] }, { title: 'Farewell', assigneeId: 'emp2', ownership: ['FAREWELL.md'] }]);
+    const setup = ledWorld(async (s) => {
+      if (s.mode === 'brief') {
+        s.write('README.md', 'hello, as the lead has it\n');
+        await s.engine('propose_subtasks', parts);
+      }
+      if (s.mode === 'work') {
+        s.write(s.who === 'Ada' ? 'README.md' : 'FAREWELL.md', `from ${s.who}\n`);
+        await s.engine('report_done', { summary: `${s.who} wrote the file.` });
+      }
+      if (s.mode === 'review') await s.engine('submit_review', { verdict: 'approve', notes: '', ...looked(s) });
+      if (s.mode === 'integrate') {
+        turns.push(s.input.prompt);
+        if (s.read('README.md').includes('<<<<<<<')) s.write('README.md', 'from Ada, as the lead has it\n');
+        await s.engine('report_done', { summary: 'Put together.' });
+      }
+    });
+    const parent = parentTask(setup.w, { gates: [] });
+    await drain(setup);
+    expect(store.openDecisions(setup.w.db)).toEqual([]);
+    expect(turns[0]).toMatch(/CONFLICT in README\.md/);
+    expect(store.getTask(setup.w.db, parent.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    expect(fileAt(setup.repoPath!, 'team', 'README.md')).toBe('from Ada, as the lead has it');
+    expect(fileAt(setup.repoPath!, 'team', 'FAREWELL.md')).toBe('from Grace');
+  });
+
+  it('starts the lead and says so when what is in the folder cannot be committed: nothing is merged until the lead has put that right', async () => {
+    const turns: string[] = [];
+    const setup = ledWorld(async (s) => {
+      if (s.mode === 'brief') {
+        // What `cargo new tool` leaves: a folder with a repository of its own.
+        fs.mkdirSync(path.join(s.cwd, 'tool'));
+        gitIn(path.join(s.cwd, 'tool'), 'init', '-q');
+        s.write('tool/main.rs', 'fn main() {}\n');
+        return void (await s.engine('propose_subtasks', twoFiles));
+      }
+      if (s.mode === 'integrate') {
+        turns.push(s.input.prompt);
+        fs.rmSync(path.join(s.cwd, 'tool/.git'), { recursive: true, force: true });
+        return void (await s.engine('report_done', { summary: 'Both files are in.' }));
+      }
+      await straight(s);
+    });
+    const parent = parentTask(setup.w);
+    await drain(setup);
+    expect(store.openDecisions(setup.w.db)).toEqual([]);
+    expect(turns).toHaveLength(2);
+    expect(turns[0]).toMatch(/git repository of its own/);
+    expect(turns[0]).toContain('tool/.git');
+    expect(turns[0]).not.toContain('": merged');
+    expect(turns[1]).toContain('"Greeting": merged');
+    expect(store.getTask(setup.w.db, parent.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    expect(fileAt(setup.repoPath!, 'team', 'tool/main.rs')).toBe('fn main() {}');
+  });
+
+  it('asks again for the run that could not start when Retry is pressed, not for the kind of run the task had last', async () => {
+    const setup = ledWorld(straight);
+    const parent = parentTask(setup.w);
+    // Up to where the lead is asked to put the parts together: both are done, and that run has not started.
+    for (let i = 0; i < 40 && !store.openRequests(setup.w.db).some((request) => request.mode === 'integrate'); i++) {
+      await setup.w.sup.tick();
+      await setup.fixture.idle();
+      await setup.w.sup.settle();
+    }
+    const [first] = store.listTasks(setup.w.db, { parentId: parent.id });
+    // A part's branch is not where the engine left it: nothing can be merged, so the run cannot start.
+    gitIn(setup.repoPath!, 'branch', '-m', first!.branch!, 'elsewhere');
+    await drain(setup);
+    const [card] = store.openDecisions(setup.w.db);
+    expect(card).toMatchObject({ kind: 'failed', taskId: parent.id, text: expect.stringContaining('could not start') });
+    gitIn(setup.repoPath!, 'branch', '-m', 'elsewhere', first!.branch!);
+    setup.w.sup.answer(card!.id, { optionId: 'retry' });
+    await drain(setup);
+    // The last run the task had was its lead planning it. That is not what could not start.
+    expect(store.runsOf(setup.w.db, parent.id).map((run) => run.mode)).toEqual(['brief', 'integrate', 'review']);
+    expect(store.getTask(setup.w.db, parent.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    expect(fileAt(setup.repoPath!, 'team', 'FAREWELL.md')).toBe('from Grace');
+  });
+
   it('asks instead of merging when the target is checked out with uncommitted changes', async () => {
     const setup = ledWorld(
       async (s) => {

@@ -6,7 +6,7 @@
 import { apply, type Tx } from '../db/apply.ts';
 import type { Db } from '../db/open.ts';
 import * as store from '../db/store.ts';
-import { Capability, type Decision, type DecisionKind, type DecisionOption, type Effect, type Run, type RunRequest, type Task } from '../shared/types.ts';
+import { Capability, RunRequest, type Decision, type DecisionKind, type DecisionOption, type Effect, type Run, type Task } from '../shared/types.ts';
 import { CAPABILITIES } from './blastRadius.ts';
 import { fileAnswer } from './record.ts';
 import { requestFor } from './scheduler.ts';
@@ -191,6 +191,17 @@ function unblock(tx: Tx, task: Task, now: Date, patch: Partial<Task> = {}): Task
 /** "web search and run commands": capabilities as the hire form names them. */
 export const capabilityNames = (list: Capability[]): string => list.map((capability) => CAPABILITIES[capability].label).join(' and ');
 
+const Asked = RunRequest.omit({ id: true, taskId: true, createdAt: true });
+
+/** For the card of a run that could not start: what was asked for, so that Retry asks for that again. */
+export const notStarted = (request: RunRequest): NonNullable<Decision['subject']> => ({ request: Asked.parse(request) });
+
+/** What the card of a run that could not start asked for. Null: the card is about a run that did start. */
+function askedFor(decision: Decision): ReturnType<typeof Asked.parse> | null {
+  const asked = Asked.safeParse(decision.subject?.request);
+  return asked.success ? asked.data : null;
+}
+
 /** Queues another run of the same employee in the same mode, picking the session up where it stopped. */
 function requestAgain(tx: Tx, db: Db, now: Date, task: Task, last: Run | undefined, reason: RunRequest['reason'], firstTurn: string, more: Partial<RunRequest> = {}): void {
   // Whoever ran it last carries on, unless they no longer work here: then it goes to whoever the task is assigned to now, from the start.
@@ -246,6 +257,11 @@ function applyEffect(tx: Tx, db: Db, now: Date, decision: Decision, option: Deci
       const leaseMinutes = typeof option.params?.leaseMinutes === 'number' ? option.params.leaseMinutes : null;
       // A card may say what the one who carries on is to be told (a run stopped for making no progress is told that).
       const told = typeof option.params?.text === 'string' ? option.params.text : 'Your last run was cut short. The files in your folder are as you left them. Carry on with the task.';
+      // A run that could not start is asked for again as it was: the same kind of run, for the same person (if they have
+      // left since, the scheduler says so). The run the task had last is another one: its lead planning it, where the
+      // lead putting its parts together is what could not start.
+      const asked = askedFor(decision);
+      if (asked) return void tx.emit({ kind: 'run_requested', request: store.newRequest({ ...asked, taskId: unblock(tx, task, now).id }, now) });
       return requestAgain(tx, db, now, unblock(tx, task, now), last, 'retry', told, { leaseMinutes });
     }
     case 'grant_capabilities': {

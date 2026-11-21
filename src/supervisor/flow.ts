@@ -10,7 +10,7 @@ import { apply, type Tx } from '../db/apply.ts';
 import type { Paths } from '../db/dataDir.ts';
 import type { Db } from '../db/open.ts';
 import * as store from '../db/store.ts';
-import { addedLines, changedFiles, commitAll, diffStat, discardChanges, NestedRepoError, patch } from '../git/commit.ts';
+import { addedLines, changedFiles, commitAll, diffStat, discardChanges, midMerge, NestedRepoError, patch } from '../git/commit.ts';
 import { branchName, createFolder, publish, removeFolder } from '../git/folder.ts';
 import type { GateLimits, GateOptions, GateQueue } from '../git/gates.ts';
 import { git, must, type Identity } from '../git/git.ts';
@@ -267,14 +267,22 @@ export class Flow {
    */
   private async mergeBranch(task: Task, folder: string, branch: string): Promise<string> {
     try {
-      const last = store.runsOf(this.db, task.id).filter(authored).at(-1);
-      const author: Identity = { name: store.getEmployee(this.db, last?.employeeId ?? '')?.name ?? 'Employee', email: `${last?.employeeId ?? 'employee'}@virtual-startup.invalid` };
-      await commitAll(folder, author, `${task.title}: work so far, before taking in ${branch}`, task.branch ?? undefined);
+      await this.keepSoFar(task, folder, branch);
       const result = await mergeInto(folder, branch, ENGINE);
       return result.ok ? `the engine merged ${branch} into your folder` : `the engine merged ${branch} into your folder: CONFLICT in ${result.conflicts.join(', ')}. The conflict markers are in those files; resolve them`;
     } catch (failure) {
       return `the engine could not merge ${branch} into your folder (${(failure instanceof Error ? failure.message : String(failure)).split('\n')[0]}): its work is on ${branch}, and reaches you when your own work lands there`;
     }
+  }
+
+  /**
+   * Commits what is in a task's folder and nobody committed, as the work so far of whoever worked on it last. Git
+   * refuses a merge that would write over such a file, and no employee can commit. Null: there was nothing.
+   */
+  private async keepSoFar(task: Task, folder: string, before: string): Promise<string | null> {
+    const last = store.runsOf(this.db, task.id).filter(authored).at(-1);
+    const author: Identity = { name: store.getEmployee(this.db, last?.employeeId ?? '')?.name ?? 'Employee', email: `${last?.employeeId ?? 'employee'}@virtual-startup.invalid` };
+    return commitAll(folder, author, `${task.title}: work so far, before taking in ${before}`, task.branch ?? undefined);
   }
 
   /**
@@ -361,10 +369,25 @@ export class Flow {
     });
   }
 
-  /** Merges each finished child's branch into the parent's, in creation order, stopping at the first conflict. */
+  /**
+   * Merges each finished child's branch into the parent's, in creation order, stopping at the first conflict. What its
+   * lead left in the parent's folder (files prepared before the split, parts put together by hand) is committed first:
+   * a merge over files nobody committed is one git refuses, and then the run could not start, whoever pressed Retry.
+   */
   private async mergeChildren(parent: Task): Promise<string> {
     const children = this.partsOfTask(parent.id).filter((c) => c.state === 'done' && c.branch);
     const lines: string[] = [];
+    // A merge someone has still to resolve is not work so far: committing it would call its conflict settled.
+    if (children.length > 0 && !(await midMerge(parent.folder!))) {
+      try {
+        if (await this.keepSoFar(parent, parent.folder!, 'its parts')) lines.push('- What was in your folder and not committed was committed first, as your work so far: where a part changed the same file, that is a conflict below.');
+      } catch (error) {
+        if (!(error instanceof NestedRepoError)) throw error;
+        // Its lead can undo that in one command, and is started to do it: nobody else could.
+        const where = error.dirs.map((dir) => `${dir}/.git`).join(', ');
+        return `- Nothing is merged yet. The engine commits what is in your folder before it merges a part in, and could not: ${error.message}. A tool such as cargo new or git init leaves one behind. Remove ${where} (keep the files beside it), then call mcp__engine__report_done: the engine merges the parts then and starts you again.`;
+      }
+    }
     for (const [index, child] of children.entries()) {
       if (await isMerged(parent.folder!, child.branch!)) {
         lines.push(`- "${child.title}": merged.`);
