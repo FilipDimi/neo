@@ -151,6 +151,18 @@ describe("the company's tools for a Claude session", () => {
     expect((await c.use('new_task', { team: 'Sales', title: 'x', brief: 'y' })).text).toMatch(/There is no team "Sales".*Office, Engineering iOS, Marketing/);
   });
 
+  it('adds to the brief of a task that is under way, named by its title or its id, and passes on a refusal in its words', async () => {
+    const c = await company(() => new Promise(() => {}));
+    const task = c.w.sup.createTask({ teamId: 'marketing', assigneeId: 'mw', title: 'App Store description', brief: 'Write it.' });
+    await c.use('now');
+    expect(store.liveRuns(c.w.db)).toMatchObject([{ taskId: task.id, employeeId: 'mw' }]);
+    expect(await c.use('tell_task', { task: 'App Store description', text: 'Two lines at most.' })).toEqual({ isError: false, text: 'Added to the brief of "App Store description". Mara is working on it and gets it as the next turn.' });
+    expect(store.getTask(c.w.db, task.id)!.brief).toBe('Write it.\n\nAdded by the user on 2026-11-09:\nTwo lines at most.');
+    expect(c.fixture.toWorker).toContainEqual(expect.objectContaining({ t: 'message', text: 'Message from the user: About "App Store description", now part of its brief: Two lines at most.' }));
+    expect((await c.use('tell_task', { task: task.id, text: 'No emoji.' })).isError).toBe(false);
+    expect(await c.use('tell_task', { task: 'Press kit', text: 'Anything.' })).toEqual({ isError: true, text: 'There is no open task "Press kit". Name one that is still open by its exact title, or any task by its id.' });
+  });
+
   it('says who finished a task its lead took, and keeps a card someone is deciding out of "waiting on you"', async () => {
     const c = await company(async (s) => {
       if (s.mode === 'brief') {

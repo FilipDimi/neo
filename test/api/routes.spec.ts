@@ -273,6 +273,23 @@ describe('tasks and the snapshot', () => {
     expect((await call('POST', `/api/runs/${store.liveRuns(w.db)[0]!.id}/stop`)).status).toBe(200);
     expect(store.liveRuns(w.db)).toHaveLength(0);
   });
+
+  it('adds to the brief of a task for the user, named by its id or its title, and answers a refusal with its words', async () => {
+    const fake = scripted();
+    const { call, w } = await fresh(fake.spawn);
+    const { json } = await call('POST', '/api/tasks', { teamId: 'team1', assigneeId: 'emp1', title: 'Build the footer', brief: 'Build it.' });
+    await w.sup.tick();
+    const told = await call('POST', `/api/tasks/${json.task.id}/tell`, { text: 'One floating row.' });
+    expect(told).toEqual({ status: 200, json: { text: 'Added to the brief of "Build the footer". Ada is working on it and gets it as the next turn.' } });
+    expect(store.getTask(w.db, json.task.id)!.brief).toBe('Build it.\n\nAdded by the user on 2026-11-09:\nOne floating row.');
+    expect(fake.workers[0]!.received).toContainEqual({ t: 'message', id: expect.any(String), text: 'Message from the user: About "Build the footer", now part of its brief: One floating row.' });
+    expect((await call('POST', `/api/tasks/${encodeURIComponent('build the footer')}/tell`, { text: 'No new colours.' })).status).toBe(200);
+    expect(store.getTask(w.db, json.task.id)!.brief).toMatch(/One floating row\.\n\nAdded by the user on 2026-11-09:\nNo new colours\.$/);
+    const refused = await call('POST', '/api/tasks/nothing-like-it/tell', { text: 'Anything.' });
+    expect(refused.status).toBe(400);
+    expect(refused.json.error).toBe('There is no open task "nothing-like-it". Name one that is still open by its exact title, or any task by its id.');
+    expect((await call('POST', `/api/tasks/${json.task.id}/tell`, {})).status).toBe(400);
+  });
 });
 
 describe('decisions', () => {

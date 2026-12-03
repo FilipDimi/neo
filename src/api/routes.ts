@@ -318,6 +318,13 @@ export function routes(app: FastifyInstance, options: { db: Db; dataDir: string;
 
   app.post('/api/tasks/:id/message', async (request) => ({ message: supervisor.send({ taskId: found(store.getTask(db, id(request)), 'such task').id }, TextBody.parse(request.body).text, 'user') }));
 
+  // The user adds to a task that is queued or under way, named by its id or its exact title. What the engine refuses, it refuses in words.
+  app.post('/api/tasks/:id/tell', async (request) => {
+    const told = supervisor.tellTask('user', id(request), TextBody.parse(request.body).text);
+    if (!told.ok) throw new HttpError(400, told.text);
+    return { text: told.text };
+  });
+
   app.post('/api/runs/:id/stop', async (request) => {
     supervisor.stopRun(found(store.getRun(db, id(request)), 'such run').id);
     return { ok: true };

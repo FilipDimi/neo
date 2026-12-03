@@ -28,10 +28,10 @@ export const INSTRUCTIONS = `This is the user's line to their chief of staff (Ne
 
 Read: now (every board, who is running, cards waiting, spend today), tasks, task (one task with its runs), cards, replies (what employees last said to the user), decisions (the company's record of what was decided, why and by whom).
 Talk: chat (the chief of staff: questions about the company, requests it turns into tasks on the right team, and a team to make or change), morpheus (the admin, as an employee: questions about the setup, and changes to teams, people, models, caps, rules and gates said in plain words), message (one employee by name: answered as a conversation; work that is asked for goes on that employee's own team's board).
-Act: answer_card (presses one button of a card), new_task (puts a task straight on a team's board), start (starts the company when a tool says it is not running).
+Act: answer_card (presses one button of a card), new_task (puts a task straight on a team's board), tell_task (adds a rule or a correction to a task that is queued or under way, and passes it to whoever is working on it), start (starts the company when a tool says it is not running).
 Setup: company_setup reads the whole setup (teams, people, models, caps, rules, gates); create_team, update_team, remove_team, hire, update_employee, fire, update_company, add_repository, set_record, import_decisions and set_gates change it at once. Use a setup tool only when the user asked for that change, and read company_setup first.
 
-Ask the user before answer_card unless they named the card and the button themselves: a card is a decision that is theirs (a merge, a raised cap, a tool handed to an employee). Ask before new_task unless they asked for that task. chat and message cost a little and can start work; use now, tasks and cards for plain questions about what is going on, which cost nothing.
+Ask the user before answer_card unless they named the card and the button themselves: a card is a decision that is theirs (a merge, a raised cap, a tool handed to an employee). Ask before new_task or tell_task unless they asked for that task or that addition, or have left such things to you. chat and message cost a little and can start work; use now, tasks and cards for plain questions about what is going on, which cost nothing.
 An employee's reply can take from a few seconds to a few minutes. When a tool says no reply has come yet, tell the user so and call replies later; do not send the message again.`;
 
 type Snapshot = { company: { name: string; chiefOfStaffId: string | null; adminId?: string | null; costs?: 'on' | 'off' } | null; teams: Team[]; employees: Employee[]; tasks: Task[]; runs: Run[]; decisions: Decision[]; messages: Message[] };
@@ -247,6 +247,12 @@ export const TOOLS: Tool[] = [
       const { task } = await ctx.call<{ task: Task }>('POST', '/api/tasks', { teamId: team.id, title: text(args.title), brief: text(args.brief), ...(text(args.doneCondition) ? { doneCondition: text(args.doneCondition) } : {}), ...(assignee ? { assigneeId: assignee.id } : {}), ...(Array.isArray(args.gates) && args.gates.length > 0 ? { gates: args.gates } : {}), ...(Array.isArray(args.decisions) && args.decisions.length > 0 ? { decisions: args.decisions } : {}), ...(Array.isArray(args.after) && args.after.length > 0 ? { after: args.after } : {}) });
       return `Created task ${task.id} "${task.title}" on ${team.name}${assignee ? ` for ${assignee.name}` : team.selfManaged ? '' : '; its lead will brief it'}${task.after?.length ? '. It starts when what it waits for is done' : ''}.`;
     },
+  },
+  {
+    name: 'tell_task',
+    description: 'Adds a rule, a correction or a decision to a task that is queued or already under way, for the user. It is written into the task\'s brief, so a task that has not started starts with it and its reviewer checks against it; whoever is working on the task gets it as the next turn of the running session, or at the start of the next run on it. It starts no work and asks nobody. The answer says who was reached and when they read it.',
+    input: { task: z.string().min(1).describe('The task\'s id, from tasks, or its exact title.'), text: z.string().min(1).describe('What to add, in words that stand on their own.') },
+    run: async (args, ctx) => (await ctx.call<{ text: string }>('POST', `/api/tasks/${encodeURIComponent(text(args.task))}/tell`, { text: text(args.text) })).text,
   },
 ];
 

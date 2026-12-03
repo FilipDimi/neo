@@ -41,7 +41,7 @@ describe('the company chat', () => {
     expect(store.openRequests(w.db)).toMatchObject([{ mode: 'route', employeeId: 'neo' }]);
     await w.sup.tick();
     await fixture.idle();
-    expect(fixture.jobs[0]).toMatchObject({ mode: 'route', engineTools: ['create_task', 'set_status', 'company_setup', 'create_team', 'update_team', 'read_decisions', 'record_decision', 'contract_version', 'call_meeting'], tools: ['Read', 'Glob', 'Grep'] });
+    expect(fixture.jobs[0]).toMatchObject({ mode: 'route', engineTools: ['create_task', 'set_status', 'company_setup', 'create_team', 'update_team', 'read_decisions', 'record_decision', 'contract_version', 'tell_task', 'call_meeting'], tools: ['Read', 'Glob', 'Grep'] });
     for (const part of ['Make the open seamless', 'teamId: ios', 'teamId: marketing', 'Mara (id: mw)', 'mcp__engine__create_task']) expect(turn, part).toContain(part);
   });
 
@@ -207,7 +207,7 @@ describe('the chief of staff makes and changes teams', () => {
     expect(store.allTeams(w.db).find((entry) => entry.name === 'QA')).toMatchObject({ purpose: 'Tests the app before it ships.' });
     expect(store.allTeams(w.db).find((entry) => entry.name === 'Marketing')).toMatchObject({ purpose: 'Writes the launch.' });
     // The setup tools it gets are those three, beside its own.
-    expect(fixture.jobs[0]!.engineTools).toEqual(['create_task', 'set_status', 'company_setup', 'create_team', 'update_team', 'read_decisions', 'record_decision', 'contract_version', 'call_meeting']);
+    expect(fixture.jobs[0]!.engineTools).toEqual(['create_task', 'set_status', 'company_setup', 'create_team', 'update_team', 'read_decisions', 'record_decision', 'contract_version', 'tell_task', 'call_meeting']);
     // It is told what it may do, when, and what is not its to do.
     expect(turn).toMatch(/mcp__engine__create_team/);
     expect(turn).toMatch(/only when the user asks for it in this message/i);

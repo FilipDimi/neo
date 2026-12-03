@@ -25,7 +25,8 @@ export const ENGINE_TOOLS_FOR: Record<RunMode, EngineTool[]> = {
 
 /**
  * The engine's tools for one run. Everyone can read the company's record of decisions. Writing to it, asking for a
- * contract version and calling a design meeting are for those who decide for others: a team's lead and the chief of staff.
+ * contract version, adding to a task that is queued or under way and calling a design meeting are for those who decide
+ * for others: a team's lead and the chief of staff.
  */
 export function engineToolsFor(input: { mode: RunMode; deciding: boolean; admin: boolean; chief: boolean; lead: boolean }): EngineTool[] {
   // The admin's conversations change the setup: they get the setup tools. The chief of staff's conversations with the
@@ -35,7 +36,7 @@ export function engineToolsFor(input: { mode: RunMode; deciding: boolean; admin:
   const own = input.deciding ? DECIDING_TOOLS : talking && input.admin ? [...ENGINE_TOOLS_FOR.route, ...ADMIN_TOOLS] : talking && input.chief ? [...ENGINE_TOOLS_FOR.route, ...CHIEF_TEAM_TOOLS] : ENGINE_TOOLS_FOR[input.mode];
   const decides = input.chief || input.lead;
   // A design meeting is called by those who speak for a team, from their own work: not while deciding a card for the user.
-  return [...own, 'read_decisions', ...(decides ? (['record_decision', 'contract_version'] as const) : []), ...(decides && !input.deciding && !input.admin ? (['call_meeting'] as const) : [])];
+  return [...own, 'read_decisions', ...(decides ? (['record_decision', 'contract_version', 'tell_task'] as const) : []), ...(decides && !input.deciding && !input.admin ? (['call_meeting'] as const) : [])];
 }
 
 /** The chief of staff deciding a card for the user: it reads, then answers the card. */

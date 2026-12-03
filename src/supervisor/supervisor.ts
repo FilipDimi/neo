@@ -44,6 +44,7 @@ import { isExpired, leaseMinutesFor, onFailure } from './lease.ts';
 import { forkSpawn, processes, type Processes, type Spawn, type WorkerLink } from './link.ts';
 import { pickNext, requestFor } from './scheduler.ts';
 import { otherOwners, ownerOf, ownFolders } from './shared.ts';
+import { addToTask, planTelling } from './tell.ts';
 
 type Tokens = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
 
@@ -1113,6 +1114,18 @@ export class Supervisor {
     return meetingReply(plan, meeting!);
   }
 
+  /**
+   * A team's lead, the chief of staff or the user adds to a task that is queued or under way: into its brief, and to
+   * whoever is working on it. Refused in words when the task is not theirs to add to. See `planTelling`.
+   */
+  tellTask(fromId: string, name: string, text: string): ToolReply {
+    const telling = planTelling(this.db, fromId, name, text);
+    if ('refused' in telling) return { ok: false, text: telling.refused };
+    // Written down, what is said to a running session is passed on to it (see `forward`).
+    this.change((tx, now) => addToTask(tx, now, telling));
+    return { ok: true, text: telling.reply };
+  }
+
   /** The model called one of the engine's tools. */
   protected async onTool(run: Run, name: EngineTool, input: unknown): Promise<ToolReply> {
     const now = this.now();
@@ -1273,6 +1286,10 @@ export class Supervisor {
         return this.callMeeting(run.employeeId, TOOL_INPUT.call_meeting.parse(input));
       case 'wait_for':
         return this.onWaitFor(run, input);
+      case 'tell_task': {
+        const { task, text } = TOOL_INPUT.tell_task.parse(input);
+        return this.tellTask(run.employeeId, task, text);
+      }
       default:
         if ((ADMIN_TOOLS as readonly string[]).includes(name)) return this.adminCall(run, name, input);
         return { ok: false, text: `The tool ${name} is not available in this run.` };
