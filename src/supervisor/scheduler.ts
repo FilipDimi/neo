@@ -15,6 +15,7 @@ export type PickInput = {
   runningEmployeeIds: Set<string>;
   /** Tasks with a live run. One run on a task at a time: two sessions never share a folder. */
   runningTaskIds: Set<string>;
+  /** The runs that hold a seat: at work, and not a conversation. See `holdsSeat`. */
   runningCount: number;
   spend: { company: number; byTeam: Map<string, number> };
   blockedRepoIds: Set<string>;
@@ -55,7 +56,8 @@ export function reviewerFor(task: Task, team: Team, authorId: string, staff: Emp
 export function pickNext(input: PickInput): Pick {
   const { company, tasks, teams, employees } = input;
   if (company.paused) return null;
-  if (input.runningCount >= company.concurrency) return null;
+  // Every seat is taken: only a conversation starts, since someone is waiting for its answer and it takes no seat.
+  const full = input.runningCount >= company.concurrency;
   const capped = countsCost(company);
   if (capped && company.dailyCapUsd > 0 && input.spend.company >= company.dailyCapUsd) return null;
 
@@ -67,6 +69,7 @@ export function pickNext(input: PickInput): Pick {
   });
 
   for (const request of ordered) {
+    if (full && request.mode !== 'route') continue;
     const task = tasks.get(request.taskId);
     if (!task || task.state === 'done' || task.state === 'failed') return { problem: 'stale', request };
     if (task.state === 'blocked') continue;

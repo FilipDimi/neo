@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { apply, readEvents } from '../../src/db/apply.ts';
 import * as store from '../../src/db/store.ts';
 import { costOf } from '../../src/supervisor/budget.ts';
+import { messageEmployee } from '../../src/supervisor/chat.ts';
 import { forkSpawn } from '../../src/supervisor/link.ts';
 import type { ToSupervisor } from '../../src/worker/protocol.ts';
 import { exit, scripted, text } from '../fixtures/scriptedLink.ts';
@@ -143,6 +144,63 @@ describe('Supervisor', () => {
     await w.sup.tick();
     expect(fake.workers).toHaveLength(3);
     expect(store.liveRuns(w.db)).toHaveLength(2);
+  });
+
+  it('gives the seat of a run that waits for a gate or a lock to the next in line, and starts nothing more when it is back', async () => {
+    const fake = scripted();
+    const employees = [employee(), employee({ id: 'emp2' }), employee({ id: 'emp3' })];
+    const w = track(world(fake.spawn, { company: { concurrency: 1 }, employees }));
+    for (const e of employees) newTask(w, { assigneeId: e.id });
+    await w.sup.tick();
+    expect(fake.workers).toHaveLength(1);
+    const first = store.liveRuns(w.db)[0]!;
+    const started = () => fake.workers.map((worker) => store.getRun(w.db, worker.job.runId)!.employeeId);
+    const waits = (waiting: { on: 'lock' | 'gate'; what: string } | null) =>
+      apply(w.db, (tx) => tx.emit({ kind: 'run_waiting', runId: first.id, taskId: first.taskId, waiting: waiting && { ...waiting, since: w.clock.now().toISOString() } }), w.clock.now());
+
+    // Its session is idle until the gate is over: the second starts in the seat it is not using. The third waits for the second.
+    waits({ on: 'lock', what: 'the xcode lock, held by "Build the footer"' });
+    await w.sup.tick();
+    expect(started()).toEqual(['emp1', 'emp2']);
+    waits({ on: 'gate', what: 'ios-full' });
+    await w.sup.tick();
+    expect(fake.workers).toHaveLength(2);
+
+    // The gate is over and the first is at work again, beside the second: nobody is stopped for that, and nothing
+    // new starts until fewer are at work than there are seats.
+    waits(null);
+    await w.sup.tick();
+    expect(fake.workers).toHaveLength(2);
+    fake.workers[0]!.say(exit('done'));
+    await w.sup.settle();
+    await w.sup.tick();
+    expect(fake.workers).toHaveLength(2);
+    fake.workers[1]!.say(exit('done'));
+    await w.sup.settle();
+    await w.sup.tick();
+    expect(started()).toEqual(['emp1', 'emp2', 'emp3']);
+  });
+
+  it('starts a conversation at once though every seat is taken, and takes no seat from the work for it', async () => {
+    const fake = scripted();
+    const employees = [employee(), employee({ id: 'emp2' }), employee({ id: 'emp3' })];
+    const w = track(world(fake.spawn, { company: { concurrency: 1 }, employees }));
+    newTask(w, { assigneeId: 'emp1' });
+    await w.sup.tick();
+    expect(fake.workers.map((worker) => worker.job.mode)).toEqual(['work']);
+
+    // Someone is waiting for the answer: it does not stand in line behind the work.
+    messageEmployee(w.sup, 'emp2', 'What are you on?');
+    newTask(w, { assigneeId: 'emp3' });
+    await w.sup.tick();
+    expect(fake.workers.map((worker) => worker.job.mode)).toEqual(['work', 'route']);
+
+    // And it holds no seat: when the one at work is done, the next task starts while the conversation goes on.
+    fake.workers[0]!.say(exit('done'));
+    await w.sup.settle();
+    await w.sup.tick();
+    expect(fake.workers.map((worker) => [worker.job.mode, store.getRun(w.db, worker.job.runId)!.employeeId])).toEqual([['work', 'emp1'], ['route', 'emp2'], ['work', 'emp3']]);
+    expect(store.liveRuns(w.db).map((run) => run.mode).sort()).toEqual(['route', 'work']);
   });
 
   it('never gives one employee two runs at once', async () => {

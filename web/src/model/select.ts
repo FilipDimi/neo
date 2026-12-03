@@ -4,7 +4,7 @@
  */
 import { reviewerFor } from '../../../src/supervisor/scheduler.ts';
 import type { Company, Decision, Employee, Run, Task, Team } from '../../../src/shared/types.ts';
-import { ago, attention, cardLine, countsCost, EARLIER_SHOWN, WHY, type Attention } from '../../../src/shared/view.ts';
+import { ago, attention, cardLine, countsCost, EARLIER_SHOWN, holdsSeat, WHY, type Attention } from '../../../src/shared/view.ts';
 import { clock, initials, money, untilWhen } from '../format.ts';
 import { dayOf, type Store } from '../store/reduce.ts';
 
@@ -89,7 +89,7 @@ export function header(store: Store, now: Date): HeaderView {
   return {
     company: store.company?.name ?? '',
     clock: clock(now),
-    seatsBusy: liveRuns(store).length,
+    seatsBusy: liveRuns(store).filter(holdsSeat).length,
     seats: store.company?.concurrency ?? 0,
     priced: countsCost(store.company),
     spentToday: spendToday(store, now).company,

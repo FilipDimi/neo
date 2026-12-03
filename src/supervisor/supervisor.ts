@@ -20,7 +20,7 @@ import { ADMIN_TOOLS, CHIEF_TEAM_TOOLS } from '../shared/adminTools.ts';
 import { XCODE_BUILD_FOLDERS } from '../shared/teams.ts';
 import { adminTool } from './admin.ts';
 import { availableCapabilities, CAPABILITIES, commandLimits, envFilesUnder, grantKey, judgeToolCall } from './blastRadius.ts';
-import { ago, countsCost, gateChecks } from '../shared/view.ts';
+import { ago, countsCost, gateChecks, holdsSeat } from '../shared/view.ts';
 import { budgetFor, costOf, isUsageLimit } from './budget.ts';
 import * as decisions from './decisions.ts';
 import type { TeamView } from './definition.ts';
@@ -484,7 +484,7 @@ export class Supervisor {
         company,
         runningEmployeeIds: new Set(live.map((run) => run.employeeId)),
         runningTaskIds: new Set(live.map((run) => run.taskId)),
-        runningCount: live.length,
+        runningCount: live.filter(holdsSeat).length,
         spend,
         blockedRepoIds: this.blockedRepoIds(),
       });

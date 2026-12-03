@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { ago, attention, cardLine, longestSilence } from '../../src/shared/view.ts';
+import { ago, attention, cardLine, holdsSeat, longestSilence } from '../../src/shared/view.ts';
 import { decision, plus, run, T0, task } from '../helpers.ts';
 
 const now = plus(T0, 600);
+
+describe('a seat', () => {
+  it('is held by a run at work, and by neither one that waits for the engine nor a conversation', () => {
+    const since = T0.toISOString();
+    for (const mode of ['brief', 'work', 'review', 'integrate'] as const) expect(holdsSeat(run({ mode })), mode).toBe(true);
+    // Its session is idle until the engine answers: the gate is running, or it is in line behind a lock.
+    expect(holdsSeat(run({ waiting: { on: 'gate', what: 'ios-full', since } }))).toBe(false);
+    expect(holdsSeat(run({ mode: 'integrate', waiting: { on: 'lock', what: 'the xcode lock, held by "Build the footer"', since } }))).toBe(false);
+    // A chat, or the chief of staff deciding a card: it starts beside the work and takes no seat from it.
+    expect(holdsSeat(run({ mode: 'route' }))).toBe(false);
+  });
+});
 
 describe('attention', () => {
   it('is working for a task with a live run inside its lease, and none for a queued one', () => {

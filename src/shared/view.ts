@@ -35,6 +35,13 @@ export function checkedLine(run: Pick<Run, 'gateResults' | 'checks'>): string | 
 /** True where cost is counted: caps stop work and spend is shown. The engine and the screen both ask this, and nothing else decides it. */
 export const countsCost = (company: Pick<Company, 'costs'> | null | undefined): boolean => company?.costs !== 'off';
 
+/**
+ * Whether a run takes one of the company's seats: how many may be at work at once. A run that waits for the engine
+ * takes none, since its session is idle until its gate is over or the lock it is in line for is free. A conversation
+ * takes none either: someone is waiting for its answer, so it starts beside the work and never behind it.
+ */
+export const holdsSeat = (run: Pick<Run, 'mode' | 'waiting'>): boolean => run.mode !== 'route' && !run.waiting;
+
 /** What a card's colour stands for. The client picks the colour. */
 export type Attention = 'none' | 'working' | 'review' | 'waiting_on_you' | 'silent' | 'over_budget';
 

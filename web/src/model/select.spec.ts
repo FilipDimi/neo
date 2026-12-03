@@ -33,6 +33,18 @@ describe('header', () => {
     expect(header(store, now)).toMatchObject({ company: 'Receipts Inc.', clock: expect.stringMatching(/^Mon 09:\d\d$/), seatsBusy: 3, seats: 3, capToday: 40, paused: null });
   });
 
+  it('counts a seat as busy only for a run at work: not for one that waits for a gate or a lock, not for a conversation', () => {
+    const since = T0.toISOString();
+    const runs = [
+      run(),
+      run({ id: 'run2', taskId: 'task2', employeeId: 'emp2', waiting: { on: 'gate', what: 'ios-full', since } }),
+      run({ id: 'run3', taskId: 'task3', employeeId: 'emp3', waiting: { on: 'lock', what: 'the xcode lock', since } }),
+      run({ id: 'run4', taskId: 'task4', employeeId: 'emp4', mode: 'route' }),
+      run({ id: 'run5', taskId: 'task5', employeeId: 'emp5', mode: 'review' }),
+    ];
+    expect(header(fromSnapshot(snapshot({ runs })), T0)).toMatchObject({ seatsBusy: 2, seats: 3 });
+  });
+
   it("the header's spend equals the sum of the teams' spend", () => {
     const { store, now } = storyAt('cards_answered');
     const spend = spendToday(store);

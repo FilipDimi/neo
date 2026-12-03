@@ -54,7 +54,7 @@ export const ADMIN_INPUT = {
   fire: z.object({ employee: z.string().min(1) }),
   update_company: z.object({
     dailyCapUsd: z.number().nonnegative().optional(),
-    concurrency: z.number().int().positive().optional(),
+    concurrency: z.number().int().positive().optional().describe('how many runs may be at work at once. A run that waits for a gate or a lock is not counted, and neither is a conversation: a chat, or a card the chief of staff decides, starts whatever is running'),
     rules: z.string().optional().describe('the whole new text of the rules every employee gets'),
     addRule: z.string().optional().describe('one line added at the end of the rules'),
     costs: z.enum(['on', 'off']).optional().describe("'off': cost is not counted. No task cap or daily cap stops work, no card asks about one, and no spend is shown anywhere. For a company on a subscription, where the figures are list prices and not a bill; the plan's own usage limit still pauses the company. 'on': caps stop work and spend is shown"),
@@ -138,7 +138,7 @@ export const ADMIN_DESCRIPTION: Record<AdminTool, string> = {
   hire: 'Hire someone onto a team: a name, one sentence for the role, a model, an optional effort, the tools and the skills.',
   update_employee: "Change someone's role, model, effort, tools or skills. It takes effect at their next run.",
   fire: 'Fire someone. Their memory is archived. A lead leaves their team without a lead.',
-  update_company: 'Change the company: the daily cap for all teams together, how many runs may happen at once, the rules every employee gets, whether cost is counted at all, and who decides cards first (the user, or the chief of staff on the user\'s behalf).',
+  update_company: 'Change the company: the daily cap for all teams together, how many runs may be at work at once, the rules every employee gets, whether cost is counted at all, and who decides cards first (the user, or the chief of staff on the user\'s behalf).',
   add_repository: 'Register a git repository on this machine, so teams can be given it to work in (update_team, with a base branch). Gates can be given now or set later.',
   set_record: "Say where a repository keeps the company's record: the folder the engine writes decision files into, and the files that are its contract. Either can be taken away with null.",
   import_decisions: 'Take a log of decisions that was kept by hand into the record, with the numbers it had. Safe to run again: what is on record already is left alone.',

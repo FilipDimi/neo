@@ -33,6 +33,26 @@ describe('pickNext', () => {
     expect(pickNext(input({ runningCount: 3 }))).toBeNull();
   });
 
+  it('starts a conversation though every seat is taken, and leaves the work in line where it is', () => {
+    // A conversation is someone waiting for an answer: the user at the chat, or a card the chief of staff decides.
+    const work = request({ id: 'r-work' });
+    const talk = request({ id: 'r-talk', taskId: 'chat1', mode: 'route', employeeId: 'neo', createdAt: plus(T0, 60).toISOString() });
+    const full = input({
+      requests: [work, talk],
+      tasks: byId(task(), task({ id: 'chat1', kind: 'chat', assigneeId: 'neo', createdAt: plus(T0, 60).toISOString() })),
+      employees: byId(employee(), employee({ id: 'neo', name: 'Neo' })),
+      runningCount: 3,
+    });
+    expect(pickNext(full)).toMatchObject({ request: { id: 'r-talk' } });
+    expect(pickNext({ ...full, requests: [work] })).toBeNull();
+    // Above the limit too: a run whose gate ended is back at work beside the ones started while it waited.
+    expect(pickNext({ ...full, runningCount: 5 })).toMatchObject({ request: { id: 'r-talk' } });
+    // Nothing else is waived for it: one run for each employee, a pause, and a spent cap hold it like any run.
+    expect(pickNext({ ...full, runningEmployeeIds: new Set(['neo']) })).toBeNull();
+    expect(pickNext({ ...full, company: company({ paused: { reason: 'user', until: null } }) })).toBeNull();
+    expect(pickNext({ ...full, spend: { company: 40, byTeam: new Map() } })).toBeNull();
+  });
+
   it('returns null when the company has spent its daily cap', () => {
     expect(pickNext(input({ spend: { company: 40, byTeam: new Map() } }))).toBeNull();
   });
