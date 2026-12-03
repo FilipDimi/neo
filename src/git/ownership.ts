@@ -15,6 +15,11 @@ export function owns(ownership: string[], file: string): boolean {
   return ownership.length === 0 || ownership.some((owner) => within(tidy(file), tidy(owner)));
 }
 
+/** True when one of the files is in the folders (or is one of the files) named. Naming none means everything. */
+export function touches(files: string[], paths: string[] | undefined): boolean {
+  return !paths || paths.length === 0 || files.some((file) => owns(paths, file));
+}
+
 /** True when one task could change a file the other owns: one entry is a path prefix of the other. */
 export function overlaps(a: string[], b: string[]): boolean {
   if (a.length === 0 || b.length === 0) return true;

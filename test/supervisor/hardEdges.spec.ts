@@ -99,7 +99,7 @@ describe('a gate a task names', () => {
     const task = greet(setup.w);
     const ctx = { db: setup.w.db, now: T0, paths: paths(setup.w.dir), skills: [] };
     await expect(adminTool(ctx, 'set_gates', { repo: setup.repoPath, gates: [{ ...greeting, name: 'greetings' }] })).rejects.toThrow(/"Add a greeting" .*"greeting"/);
-    expect(await adminTool(ctx, 'set_gates', { repo: setup.repoPath, gates: [{ ...greeting, timeoutMinutes: 5 }, { ...greeting, name: 'more' }] })).toMatch(/greeting \(5 min\), more/);
+    expect(await adminTool(ctx, 'set_gates', { repo: setup.repoPath, gates: [{ ...greeting, timeoutMinutes: 5 }, { ...greeting, name: 'more' }] })).toMatch(/greeting \(5 min\); more/);
     apply(setup.w.db, (tx) => tx.emit({ kind: 'task_changed', task: { ...store.getTask(setup.w.db, task.id)!, state: 'failed' }, cause: 'state' }));
     expect(await adminTool(ctx, 'set_gates', { repo: setup.repoPath, gates: [] })).toMatch(/none/);
   });

@@ -34,6 +34,12 @@ export const Gate = z.object({
    * beside it. Only then does a pass that any run of the task got on exactly the committed files stand at the commit,
    * without the gate being run a second time.
    */
+  /**
+   * The folders and files whose content decides its result, from the top of the repository. A gate that names them is
+   * run only for work that changed something there, and when work lands on a branch that moved, only if both the work
+   * and what came in changed something there. Absent: it checks everything, and is run every time.
+   */
+  paths: z.array(z.string().min(1)).optional().describe('the folders and files this gate checks, from the top of the repository (ios, docs/contract): it is then run only for work that changes something there. Leave it out for a gate that checks everything'),
   byFiles: z.boolean().optional().describe('true only for a gate whose result depends on nothing but the files in the folder (not on git history, not on a running service): a pass that any run of the task got on exactly the committed files is then not run again at the commit'),
 });
 export type Gate = z.infer<typeof Gate>;
@@ -242,10 +248,11 @@ export type ContractVersion = z.infer<typeof ContractVersion>;
 /**
  * `at`: when it finished, as the engine recorded it. Absent on results recorded before there was one.
  * `tree`: exactly the files it ran on, and `treeAfter` what it left there, each as the hash of what a commit of the
- * folder would hold. `reused`: the engine did not run it again at the commit, because the run had passed it on
- * exactly the committed files.
+ * folder would hold. `reused`: the engine did not run it again at the commit, because a run of the task had passed
+ * it on exactly the committed files. `skipped`: it was not run, because the work changed nothing in the folders the
+ * gate checks; it holds nothing up, and it is not a pass that could stand for a later run.
  */
-export const GateResult = z.object({ name: z.string(), command: z.string(), exitCode: z.number(), output: z.string(), durationMs: z.number(), at: iso.optional(), tree: z.string().optional(), treeAfter: z.string().optional(), reused: z.boolean().optional() });
+export const GateResult = z.object({ name: z.string(), command: z.string(), exitCode: z.number(), output: z.string(), durationMs: z.number(), at: iso.optional(), tree: z.string().optional(), treeAfter: z.string().optional(), reused: z.boolean().optional(), skipped: z.boolean().optional() });
 export type GateResult = z.infer<typeof GateResult>;
 
 /**

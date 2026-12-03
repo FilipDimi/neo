@@ -59,6 +59,8 @@ describe('what counts as proof', () => {
     expect(checkedLine({ gateResults: [], checks: files.slice(0, 2) })).toBe('Checked: cites a.rs · cites b.rs');
     expect(checkedLine({ gateResults: [] })).toBeNull();
     expect(checkedLine({ gateResults: [gate('rust', 0), gate('rust', 0)] })).toMatch(/^Checked: rust \(gate, passed \d\d:\d\d\)$/);
+    // A gate that was not run because the work reaches nothing it checks is not said to have passed.
+    expect(checkedLine({ gateResults: [{ ...gate('ios-full', 0), skipped: true }, gate('rust', 0)] })).toMatch(/^Checked: ios-full \(gate, not needed: nothing it checks was changed\) · rust \(gate, passed \d\d:\d\d\)$/);
   });
 
   it('does not take a gate said not to pass, a gate in another sentence, or a folder of a path, as claimed', () => {

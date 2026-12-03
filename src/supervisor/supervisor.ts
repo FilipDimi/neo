@@ -12,7 +12,7 @@ import type { Db } from '../db/open.ts';
 import * as store from '../db/store.ts';
 import { listSkills, mountSkills, type SkillDirs, type SkillRef } from '../runtime/skills.ts';
 import type { RuntimeEvent } from '../shared/runtime.ts';
-import type { HealthReport, Message, Run, RunOutcome, RunRequest, Task, Team } from '../shared/types.ts';
+import type { Gate, HealthReport, Message, Run, RunOutcome, RunRequest, Task, Team } from '../shared/types.ts';
 import { TOOL_INPUT, ToSupervisor, type Check, type EngineTool } from '../worker/protocol.ts';
 import { unusable } from '../git/ownership.ts';
 import { GateQueue, type GateLimits } from '../git/gates.ts';
@@ -20,7 +20,7 @@ import { ADMIN_TOOLS, CHIEF_TEAM_TOOLS } from '../shared/adminTools.ts';
 import { XCODE_BUILD_FOLDERS } from '../shared/teams.ts';
 import { adminTool } from './admin.ts';
 import { availableCapabilities, CAPABILITIES, commandLimits, envFilesUnder, grantKey, judgeToolCall } from './blastRadius.ts';
-import { ago, countsCost } from '../shared/view.ts';
+import { ago, countsCost, gateChecks } from '../shared/view.ts';
 import { budgetFor, costOf, isUsageLimit } from './budget.ts';
 import * as decisions from './decisions.ts';
 import type { TeamView } from './definition.ts';
@@ -584,8 +584,8 @@ export class Supervisor {
       // What waits for this employee about this ticket, or about none: a message about another ticket waits for that ticket's run.
       const messages = store.waitingMessages(this.db, employee.id).filter((message) => message.taskId === null || message.taskId === task.id);
       const everyone = store.allEmployees(this.db).filter((e) => !e.fired);
-      const gatesOf = (t: Team): string[] => (t.repos[0] ? (store.getRepo(this.db, t.repos[0].repoId)?.gates ?? []) : []).map((gate) => gate.name);
-      const teams: TeamView[] = store.allTeams(this.db).map((t) => ({ team: t, lead: everyone.find((e) => e.id === t.leadId) ?? null, members: everyone.filter((e) => e.teamId === t.id), gates: gatesOf(t) }));
+      const gatesOf = (t: Team): Gate[] => (t.repos[0] ? (store.getRepo(this.db, t.repos[0].repoId)?.gates ?? []) : []);
+      const teams: TeamView[] = store.allTeams(this.db).map((t) => ({ team: t, lead: everyone.find((e) => e.id === t.leadId) ?? null, members: everyone.filter((e) => e.teamId === t.id), gates: gatesOf(t).map((gate) => gate.name), gateChecks: gateChecks(gatesOf(t)) }));
       const job = this.jobFor({
         paths: this.paths,
         run,

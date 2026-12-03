@@ -135,6 +135,17 @@ describe('buildFirstTurn', () => {
     const turn = buildFirstTurn({ task: task({ gates: ['all'] }), mode: 'brief', team: led, repo: repo({ gates: [{ name: 'all', command: 'npm test', timeoutMinutes: 5, lock: null }, { name: 'unit', command: 'npm run unit', timeoutMinutes: 5, lock: null }] }), teammates: [lead, ada], remainingUsd: 2 });
     expect(turn).toMatch(/A sub-task's gates run on that sub-task's work alone/);
     expect(turn).toMatch(/The gates of this task \(all\) are run on the whole when you put the parts together/);
+    expect(turn).toContain('Gates you can name: all, unit. A sub-task');
+  });
+
+  it('tells a briefing lead what each gate checks, where the gates say, so a sub-task gets the gates for the folders it changes', () => {
+    const gates = [
+      { name: 'ios-full', command: 'bash ios/scripts/ci-test.sh', timeoutMinutes: 75, lock: 'xcode', paths: ['ios', 'docs/contract'] },
+      { name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null, paths: ['backend'] },
+      { name: 'lint', command: 'npm run lint', timeoutMinutes: 5, lock: null },
+    ];
+    const turn = buildFirstTurn({ task: task(), mode: 'brief', team: led, repo: repo({ gates }), teammates: [lead, ada], remainingUsd: 2 });
+    expect(turn).toContain('Gates you can name: ios-full, rust, lint. Of these, ios-full checks ios, docs/contract; rust checks backend: such a gate is run only for work that changes something there, so name the gates for the folders a sub-task changes. A sub-task');
   });
 
   it('the review turn carries the summary, the diff stat and the gate results', () => {
@@ -204,6 +215,9 @@ describe('buildFirstTurn', () => {
   it("a route turn names each team's gates, so the work it creates is checked by them", () => {
     const turn = buildFirstTurn({ ...base, task: task({ kind: 'chat', brief: 'Add the stories endpoint.' }), mode: 'route', teams: [{ team: led, lead, members: [ada], gates: ['rust', 'contract'] }] });
     expect(turn).toContain('its gates: rust, contract');
+    // And what each checks, where the gates say: the names stay a plain list.
+    const told = buildFirstTurn({ ...base, task: task({ kind: 'chat', brief: 'Add the stories endpoint.' }), mode: 'route', teams: [{ team: led, lead, members: [ada], gates: ['rust', 'contract'], gateChecks: 'rust checks backend; contract checks docs/contract' }] });
+    expect(told).toContain('its gates: rust, contract (rust checks backend; contract checks docs/contract; such a gate is run only for work that changes something there)');
     expect(turn).toMatch(/gates: the names of the gates .* must pass/);
     expect(TOOL_INPUT.create_task.parse({ teamId: 'team1', title: 'T', brief: 'b', priority: 2, doneCondition: 'd', capUsd: 1, gates: ['rust'] }).gates).toEqual(['rust']);
   });

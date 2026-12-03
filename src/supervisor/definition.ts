@@ -4,6 +4,7 @@
  * run is for. Both are generated from rows; nobody hand-edits them.
  */
 import { skillSets } from '../shared/skills.ts';
+import { gateChecks } from '../shared/view.ts';
 import { availableCapabilities, CAPABILITIES } from './blastRadius.ts';
 import type { ReviewMeeting } from './meeting.ts';
 import type { Capability, Company, Decision, DecisionOption, Employee, Finding, GateResult, Repo, RunMode, Task, Team, VerifiedCheck } from '../shared/types.ts';
@@ -156,7 +157,7 @@ export function findingLines(findings: Finding[]): string {
   return findings.map((finding, index) => `${index + 1}. [${finding.severity}] ${finding.file}${finding.line ? `:${finding.line}` : ''}: ${sentence(finding.title)}${finding.why.trim() ? ` ${sentence(finding.why)}` : ''}${finding.fix.trim() ? ` Fix: ${sentence(finding.fix)}` : ''}`).join('\n');
 }
 /** `gates`: the names of the gates of the repository the team works in, which a task for it can be made to pass. */
-export type TeamView = { team: Team; lead: Employee | null; members: Employee[]; gates?: string[] };
+export type TeamView = { team: Team; lead: Employee | null; members: Employee[]; gates?: string[]; /** What its gates check, for those that name their folders. */ gateChecks?: string };
 
 export function gateLines(results: GateResult[]): string {
   return results.map((r) => `- ${r.name}: ${r.exitCode === 0 ? 'passed' : 'FAILED'} (exit ${r.exitCode})${r.output.trim() ? `\n\`\`\`\n${r.output.trim().slice(-1500)}\n\`\`\`` : ''}`).join('\n');
@@ -195,8 +196,8 @@ export function buildFirstTurn(input: {
 
   if (mode === 'route') {
     const teams = (input.teams ?? []).map(
-      ({ team: t, lead, members, gates }) =>
-        `- ${t.name} (teamId: ${t.id}; ${t.selfManaged ? 'self-managed, a task needs an assignee' : `led by ${lead?.name ?? 'nobody yet'}, leave the assignee out`}${gates && gates.length > 0 ? `; its gates: ${gates.join(', ')}` : ''}${t.repos.some((entry) => entry.owns?.length) ? `; its folders: ${t.repos.flatMap((entry) => entry.owns ?? []).join(', ')}` : ''}): ${t.purpose}\n${members.map((m) => `    - ${m.name} (id: ${m.id}): ${m.role}`).join('\n')}`,
+      ({ team: t, lead, members, gates, gateChecks: checks }) =>
+        `- ${t.name} (teamId: ${t.id}; ${t.selfManaged ? 'self-managed, a task needs an assignee' : `led by ${lead?.name ?? 'nobody yet'}, leave the assignee out`}${gates && gates.length > 0 ? `; its gates: ${gates.join(', ')}${checks ? ` (${checks}; such a gate is run only for work that changes something there)` : ''}` : ''}${t.repos.some((entry) => entry.owns?.length) ? `; its folders: ${t.repos.flatMap((entry) => entry.owns ?? []).join(', ')}` : ''}): ${t.purpose}\n${members.map((m) => `    - ${m.name} (id: ${m.id}): ${m.role}`).join('\n')}`,
     );
     // Anyone can be written to. Only the chief of staff routes work across the company; everyone else answers for itself and its own team.
     if (input.admin) {
@@ -258,11 +259,12 @@ End with one or two plain sentences to the user: what you created and for whom, 
     case 'brief': {
       const assignable = input.teammates.filter((mate) => !mate.fired && mate.id !== team.leadId);
       const gateNames = repo?.gates.map((g) => g.name) ?? [];
+      const checks = gateChecks(repo?.gates ?? []);
       return `${header}
 
 You are briefing this task. First look at what it touches: read enough of the code or the documents to know what the work really is. Then choose one:
 
-1. Split it. This is the answer for anything bigger than one small change, and always for work that is open-ended: a review, an audit, "find and fix", "improve". Name the concrete pieces you found and call mcp__engine__propose_subtasks with one sub-task per piece. Each needs an assignee from the list below, a summary (one or two plain sentences on what it delivers, for someone who will never read the brief), a brief that stands on its own (say what you found and exactly what to change), the files or folders it owns, a done-condition someone can check, and its gates. No two sub-tasks may own the same file or folder${task.ownership.length > 0 ? `, and each must stay inside what this task owns (${task.ownership.join(', ')})` : ''}.${Number.isFinite(input.remainingUsd) ? ` The caps together may not exceed ${usd(input.remainingUsd)}, which is what this task has left.` : ' Cost is not counted in this company: give each sub-task a cap of 1 and think no more about it.'}${gateNames.length > 0 ? ` Gates you can name: ${gateNames.join(', ')}. A sub-task's gates run on that sub-task's work alone, before the other parts are there: give it only gates that can pass with that one part done, or none.${task.gates.length > 0 ? ` The gates of this task (${task.gates.join(', ')}) are run on the whole when you put the parts together.` : ''}` : ''}
+1. Split it. This is the answer for anything bigger than one small change, and always for work that is open-ended: a review, an audit, "find and fix", "improve". Name the concrete pieces you found and call mcp__engine__propose_subtasks with one sub-task per piece. Each needs an assignee from the list below, a summary (one or two plain sentences on what it delivers, for someone who will never read the brief), a brief that stands on its own (say what you found and exactly what to change), the files or folders it owns, a done-condition someone can check, and its gates. No two sub-tasks may own the same file or folder${task.ownership.length > 0 ? `, and each must stay inside what this task owns (${task.ownership.join(', ')})` : ''}.${Number.isFinite(input.remainingUsd) ? ` The caps together may not exceed ${usd(input.remainingUsd)}, which is what this task has left.` : ' Cost is not counted in this company: give each sub-task a cap of 1 and think no more about it.'}${gateNames.length > 0 ? ` Gates you can name: ${gateNames.join(', ')}.${checks ? ` Of these, ${checks}: such a gate is run only for work that changes something there, so name the gates for the folders a sub-task changes.` : ''} A sub-task's gates run on that sub-task's work alone, before the other parts are there: give it only gates that can pass with that one part done, or none.${task.gates.length > 0 ? ` The gates of this task (${task.gates.join(', ')}) are run on the whole when you put the parts together.` : ''}` : ''}
 2. Do it yourself, but only when it is one small change you can finish and check in this run, and the brief does not ask you to split or assign it. Then do the work and call mcp__engine__report_done. A teammate reviews it.
 
 If the brief says who should do what, or asks for a split, that is an instruction: split.

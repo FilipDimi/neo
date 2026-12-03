@@ -97,11 +97,20 @@ function recordOf(db: Db, repo: Repo): string {
 
 /** A gate that unfinished work names stays, under its name: taken away or renamed, that work would have nothing to pass. */
 export function checkGates(db: Db, repo: Repo, gates: Gate[]): void {
+  // A gate is run only for work that changes something in the folders it names: an entry that names nothing would have it never run.
+  for (const gate of gates) {
+    const bad = unusable(gate.paths ?? []);
+    if (bad.length > 0) throw new Error(`The gate "${gate.name}" checks ${bad.map((entry) => `"${entry}"`).join(', ')}, which names no folder or file of the repository. Give each as a path from the top of the repository (ios, docs/contract), with no pattern in it; leave paths out for a gate that checks everything.`);
+  }
   const names = new Set(gates.map((gate) => gate.name));
   const open = store.listTasks(db).filter((task) => task.repoId === repo.id && task.state !== 'done' && task.state !== 'failed');
   const held = open.flatMap((task) => task.gates.filter((name) => !names.has(name)).map((name) => `"${task.title}" names the gate "${name}"`));
   if (held.length > 0) throw new Error(`Unfinished work still names a gate this would take away: ${[...new Set(held)].join('; ')}. Keep the gate under that name until the work is done, or stop the work first.`);
 }
+
+/** What is set on a gate besides its command, as the setup says it. */
+const gateFacts = (gate: Gate): string =>
+  [`${gate.timeoutMinutes} min`, gate.lock ? `lock ${gate.lock}` : '', gate.paths?.length ? `checks ${gate.paths.join(', ')}` : '', gate.byFiles ? 'by its files alone' : ''].filter(Boolean).join(', ');
 
 /** A team may only name repositories that are registered and branches that exist in them. */
 export async function checkTeam(db: Db, given: Team): Promise<Team> {
@@ -171,7 +180,7 @@ export function companySetup(ctx: HireCtx): string {
     const lines = people.map((employee) => `  - ${employee.name}${employee.id === team.leadId ? ' (lead)' : ''}: ${labelOf(employee.model)}, ${effortOf(employee.effort)}; tools ${toolsOf(employee.capabilities)}; skills ${skillsInBrief(employee.skills) || 'none'}. Role: ${employee.role}`);
     return [`- ${describeTeam(db, team)}. ${team.purpose}`.trim(), ...lines].join('\n');
   });
-  const repos = store.allRepos(db).map((repo) => `- ${repo.path} (id ${repo.id}): ${repo.gates.length === 0 ? 'no gates' : repo.gates.map((gate) => `${gate.name} (\`${gate.command}\`, ${gate.timeoutMinutes} min${gate.lock ? `, lock ${gate.lock}` : ''})`).join('; ')}${repo.decisionsDir || repo.contract ? `; ${recordOf(db, repo)}` : ''}`);
+  const repos = store.allRepos(db).map((repo) => `- ${repo.path} (id ${repo.id}): ${repo.gates.length === 0 ? 'no gates' : repo.gates.map((gate) => `${gate.name} (\`${gate.command}\`, ${gateFacts(gate)})`).join('; ')}${repo.decisionsDir || repo.contract ? `; ${recordOf(db, repo)}` : ''}`);
   const { sets, singles } = skillSets(ctx.skills.map((skill) => skill.id));
   return [
     `${company.name}. ${countsCost(company) ? `Daily cap ${usd(company.dailyCapUsd)}, ` : ''}${company.concurrency} runs at once. Chief of staff: ${name(company.chiefOfStaffId)}. Admin: ${name(company.adminId)}.`,
@@ -265,7 +274,7 @@ export async function adminTool(ctx: HireCtx, name: string, raw: unknown): Promi
       const repo = findRepo(db, input.repo);
       checkGates(db, repo, input.gates);
       apply(db, (tx) => tx.emit({ kind: 'repo_changed', repo: { ...repo, gates: input.gates } }), at);
-      return `Gates of ${repo.path}: ${input.gates.map((gate) => `${gate.name} (${gate.timeoutMinutes} min${gate.lock ? `, lock ${gate.lock}` : ''})`).join(', ') || 'none'}.`;
+      return `Gates of ${repo.path}: ${input.gates.map((gate) => `${gate.name} (${gateFacts(gate)})`).join('; ') || 'none'}.`;
     }
     case 'set_record': {
       const input = ADMIN_INPUT.set_record.parse(raw);

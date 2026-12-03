@@ -88,6 +88,23 @@ describe('landOn', () => {
     expect(fileAt(repo, 'team', 'OTHER.md')).toBe('other');
   });
 
+  it('tells the check what each side changed since the two parted, before it is run on both together', async () => {
+    const repo = gitRepo(['team'], { 'README.md': 'hello\n', 'ios/APP.md': 'app\n', 'backend/API.md': 'api\n' });
+    const dir = await work(repo, 'task/x', { 'X.md': 'x\n', 'README.md': 'hello from x\n' });
+    await work(repo, 'task/other', { 'OTHER.md': 'other\n' }).then((other) => landOn(repo, other, 'task/other', 'team', engine));
+    const seen: unknown[] = [];
+    expect(await landOn(repo, dir, 'task/x', 'team', engine, async (sides) => (seen.push(sides), fs.existsSync(path.join(dir, 'OTHER.md'))))).toMatchObject({ result: 'landed', mergedTarget: true });
+    expect(seen).toEqual([{ ours: ['README.md', 'X.md'], theirs: ['OTHER.md'] }]);
+  });
+
+  it('does not ask for a check when the target has not moved', async () => {
+    const repo = gitRepo();
+    const dir = await work(repo, 'task/x', { 'X.md': 'x\n' });
+    let asked = 0;
+    expect(await landOn(repo, dir, 'task/x', 'team', engine, async () => (asked++, false))).toMatchObject({ result: 'landed', mergedTarget: false });
+    expect(asked).toBe(0);
+  });
+
   it('stops with the conflicting files when the moved target conflicts', async () => {
     const repo = gitRepo();
     const dir = await work(repo, 'task/x', { 'README.md': 'from x\n' });

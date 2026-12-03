@@ -11,6 +11,13 @@ const hhmm = (iso: string): string => {
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
 };
 
+/** What each gate checks, for those that name their folders: "rust checks backend; contract checks docs/contract". Empty when none does. */
+export const gateChecks = (gates: { name: string; paths?: string[] | undefined }[]): string =>
+  gates
+    .filter((gate) => gate.paths?.length)
+    .map((gate) => `${gate.name} checks ${gate.paths!.join(', ')}`)
+    .join('; ');
+
 /**
  * What stands behind a piece of work, in one line, from what the engine verified only: the gates it ran itself,
  * the commands the run ran and the files it cites that it found to hold. Null when there is nothing.
@@ -18,7 +25,7 @@ const hhmm = (iso: string): string => {
 export function checkedLine(run: Pick<Run, 'gateResults' | 'checks'>): string | null {
   const gates = new Map<string, Run['gateResults'][number]>();
   for (const result of run.gateResults ?? []) gates.set(result.name, result); // the last result of each gate is the one that stands
-  const items = [...gates.values()].map((result) => `${result.name} (gate, ${result.exitCode === 0 ? `passed${result.at ? ` ${hhmm(result.at)}` : ''}` : 'FAILED'})`);
+  const items = [...gates.values()].map((result) => `${result.name} (gate, ${result.skipped ? 'not needed: nothing it checks was changed' : result.exitCode === 0 ? `passed${result.at ? ` ${hhmm(result.at)}` : ''}` : 'FAILED'})`);
   const commands = (run.checks ?? []).filter((check) => check.kind === 'command').map((check) => check.shown);
   const files = (run.checks ?? []).filter((check) => check.kind === 'file');
   items.push(...commands, ...(files.length >= 3 ? [`cites ${files.length} files`] : files.map((check) => check.shown)));

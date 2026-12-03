@@ -67,6 +67,21 @@ describe("Morpheus's tools", () => {
     expect(store.getRepo(db, 'receipts')!.gates).toMatchObject([{ name: 'ios-branch', lock: 'xcode' }]);
   });
 
+  it('gives a gate the folders it checks, says them in the setup, and refuses an entry that names none', async () => {
+    const { db, use, repoPath } = setup();
+    const full = { name: 'ios-full', command: 'bash ios/scripts/ci-test.sh', timeoutMinutes: 75, lock: 'xcode' };
+    expect(await use('set_gates', { repo: repoPath, gates: [{ ...full, paths: ['ios', 'docs/contract'], byFiles: true }, { name: 'lint', command: 'npm run lint', timeoutMinutes: 5, lock: null }] })).toMatch(
+      /ios-full \(75 min, lock xcode, checks ios, docs\/contract, by its files alone\); lint \(5 min\)/,
+    );
+    expect(store.getRepo(db, 'receipts')!.gates).toMatchObject([{ name: 'ios-full', paths: ['ios', 'docs/contract'], byFiles: true }, { name: 'lint' }]);
+    expect(await use('company_setup', {})).toMatch(/ios-full \(`bash ios\/scripts\/ci-test\.sh`, 75 min, lock xcode, checks ios, docs\/contract, by its files alone\); lint \(`npm run lint`, 5 min\)/);
+    // A pattern, a path from the root of the disk or one that climbs out names nothing the engine can hold work against.
+    for (const bad of ['ios/**/*.swift', '/ios', '../ios', ' ']) {
+      await expect(use('set_gates', { repo: repoPath, gates: [{ ...full, paths: [bad] }] })).rejects.toThrow(/The gate "ios-full" checks .* which names no folder or file of the repository/);
+    }
+    expect(store.getRepo(db, 'receipts')!.gates).toHaveLength(2);
+  });
+
   it('sets who decides cards first: the chief of staff on the user\'s behalf, or the user', async () => {
     const { db, use } = setup();
     expect(await use('company_setup', {})).toMatch(/Decisions come to the user\./);

@@ -252,7 +252,7 @@ export function happenings(events: EventRow[], store: Store, now: Date): Happeni
       }
       case 'gate_finished':
         // A check the employee asked for while working is its own business; the engine's own are the task's.
-        if (!event.asked) say(row, `The check "${event.result.name}" ${event.result.exitCode === 0 ? 'passed' : 'failed'}${event.result.reused ? ' (on exactly these files, a moment before)' : ''}.`);
+        if (!event.asked) say(row, event.result.skipped ? `The check "${event.result.name}" was not needed: this work changes nothing it checks.` : `The check "${event.result.name}" ${event.result.exitCode === 0 ? 'passed' : 'failed'}${event.result.reused ? ' (on exactly these files, earlier)' : ''}.`);
         break;
       case 'decision_raised':
         say(row, event.decision.deciderId ? `${who(event.decision.deciderId)} was asked to decide: ${WHY[event.decision.kind]}.` : `A decision is waiting on you: ${WHY[event.decision.kind]}.`);

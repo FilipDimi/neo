@@ -34,23 +34,39 @@ export async function mergeInto(dir: string, otherBranch: string, engine: Identi
 export type Landing = { result: 'landed'; mergedTarget: boolean; over: string; tip: string } | { result: 'conflict'; conflicts: string[] } | { result: 'gates_failed' } | { result: 'checkout_dirty'; where: string } | { result: 'target_moved' };
 
 /**
+ * The files each side changed since the two parted: `ours` on the branch that lands, `theirs` on the target. Null when
+ * git cannot say it from one point (the two have more than one common ancestor, or none): the caller then knows nothing.
+ */
+export type Sides = { ours: string[]; theirs: string[] } | null;
+
+async function sidesOf(dir: string, ours: string, theirs: string): Promise<Sides> {
+  const bases = names((await git(dir, ['merge-base', '--all', ours, theirs])).out);
+  if (bases.length !== 1) return null;
+  const since = async (tip: string) => names(await must(dir, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', bases[0]!, tip]));
+  return { ours: await since(ours), theirs: await since(theirs) };
+}
+
+/**
  * Lands the task branch on a target branch of the user's repository.
  * If the target moved since the task began, it is merged into the task branch first, and
- * `recheck` (the gates) must pass on the result. Then the target moves by fast-forward only.
+ * `recheck` (the gates) must pass on the result; it is told what each side had changed, so only what the two
+ * changed together need be checked again. Then the target moves by fast-forward only.
  */
-export async function landOn(repoPath: string, dir: string, branch: string, target: string, engine: Identity, recheck?: () => Promise<boolean>): Promise<Landing> {
+export async function landOn(repoPath: string, dir: string, branch: string, target: string, engine: Identity, recheck?: (sides: Sides) => Promise<boolean>): Promise<Landing> {
   assertOwnGitDir(dir);
   await must(dir, ['fetch', '-q', 'origin', `refs/heads/${target}`]);
   const over = await must(dir, ['rev-parse', 'FETCH_HEAD']);
   const upToDate = (await git(dir, ['merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD'])).code === 0;
   if (!upToDate) {
+    // Looked at before the merge: afterwards the branch holds both.
+    const sides = await sidesOf(dir, await must(dir, ['rev-parse', 'HEAD']), over);
     const merged = await git(dir, ['merge', '-q', '--no-ff', '--no-edit', '-m', `Merge ${target} into ${branch}`, 'FETCH_HEAD'], engine);
     if (merged.code !== 0) {
       const conflicts = names((await git(dir, ['diff', '--name-only', '--diff-filter=U'])).out);
       if (conflicts.length === 0) throw new Error(`merging ${target} failed: ${merged.out}`);
       return { result: 'conflict', conflicts };
     }
-    if (recheck && !(await recheck())) return { result: 'gates_failed' };
+    if (recheck && !(await recheck(sides))) return { result: 'gates_failed' };
   }
   await publish(repoPath, dir, branch);
   const landed = { result: 'landed' as const, mergedTarget: !upToDate, over, tip: await must(dir, ['rev-parse', 'HEAD']) };

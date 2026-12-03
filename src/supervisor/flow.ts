@@ -14,9 +14,9 @@ import { addedLines, changedFiles, commitAll, diffStat, discardChanges, midMerge
 import { branchName, createFolder, publish, removeFolder } from '../git/folder.ts';
 import type { GateLimits, GateOptions, GateQueue } from '../git/gates.ts';
 import { git, must, type Identity } from '../git/git.ts';
-import { carryPaths, isMerged, landOn, mergeInto, sameOn, type Carried } from '../git/merge.ts';
+import { carryPaths, isMerged, landOn, mergeInto, sameOn, type Carried, type Sides } from '../git/merge.ts';
 import { treeOf } from '../git/tree.ts';
-import { outside, owns } from '../git/ownership.ts';
+import { outside, owns, touches } from '../git/ownership.ts';
 import type { ToolReply } from '../runtime/tools.ts';
 import type { Decision, Employee, Finding, Gate, GateResult, Repo, Run, RunOutcome, RunRequest, Task, Team, TeamRepo } from '../shared/types.ts';
 import { checkedLine, countsCost } from '../shared/view.ts';
@@ -663,7 +663,7 @@ export class Flow {
     const here = store
       .runsOf(this.db, task.id)
       .flatMap((earlier) => [...earlier.gateResults, ...(earlier.askedGates ?? [])])
-      .filter((result) => result.name === name && result.command === gate.command && !result.reused && (result.tree === tree || result.treeAfter === tree))
+      .filter((result) => result.name === name && result.command === gate.command && !result.reused && !result.skipped && (result.tree === tree || result.treeAfter === tree))
       .sort((a, b) => (a.at ?? '').localeCompare(b.at ?? ''));
     const last = here.at(-1);
     if (!last) return null;
@@ -982,13 +982,21 @@ export class Flow {
     const tree = await treeOf(site.folder);
     // Only for a gate marked as depending on the files alone, and only its result as the gate is defined now: another gate
     // may read what is committed, or lean on something the session had running, and would go differently here.
-    const earlier = tree ? store.runsOf(this.db, task.id).flatMap((run) => [...run.gateResults, ...(run.askedGates ?? [])]).filter((result) => !result.reused && result.tree === tree && result.exitCode === 0) : [];
+    const earlier = tree ? store.runsOf(this.db, task.id).flatMap((run) => [...run.gateResults, ...(run.askedGates ?? [])]).filter((result) => !result.reused && !result.skipped && result.tree === tree && result.exitCode === 0) : [];
     const passed = (gate: Gate) => (gate.byFiles ? earlier.filter((result) => result.name === gate.name && result.command === gate.command).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '')).at(-1) : undefined);
-    const stands = gates.flatMap((gate) => passed(gate) ?? []).map((result) => ({ ...result, reused: true }));
-    if (stands.length > 0) this.change((tx) => void stands.map((result) => tx.emit({ kind: 'gate_finished', runId, taskId: task.id, result })));
+    // A gate that names the folders it checks is for work that changed something there. Work that did not has nothing
+    // of its own for the gate to find: what is in those folders is what the task started from.
+    const files = gates.some((gate) => gate.paths?.length) ? await changedFiles(site.folder, this.baseOf(task, site.teamRepo)) : [];
+    const needed = (gate: Gate) => touches(files, gate.paths);
+    const at = this.host.now().toISOString();
+    const skipped: GateResult[] = gates
+      .filter((gate) => !needed(gate))
+      .map((gate) => ({ name: gate.name, command: gate.command, exitCode: 0, output: `Not run: it checks ${gate.paths!.join(', ')}, and this work changes nothing there.`, durationMs: 0, at, ...(tree ? { tree } : {}), skipped: true }));
+    const stands = gates.filter(needed).flatMap((gate) => passed(gate) ?? []).map((result) => ({ ...result, reused: true }));
+    if (skipped.length + stands.length > 0) this.change((tx) => void [...skipped, ...stands].map((result) => tx.emit({ kind: 'gate_finished', runId, taskId: task.id, result })));
     const waits = this.waits(runId, task);
     const fresh = await this.host.gates
-      .run(gates.filter((gate) => !passed(gate)), site.folder, {
+      .run(gates.filter((gate) => needed(gate) && !passed(gate)), site.folder, {
         ...waits,
         onStart: (gate) => {
           waits.onStart?.(gate);
@@ -998,7 +1006,7 @@ export class Flow {
         limits: this.host.gateLimits(site.folder, site.team),
       })
       .finally(() => this.waitOver(runId, task.id));
-    const results = [...stands, ...fresh];
+    const results = [...skipped, ...stands, ...fresh];
     await discardChanges(site.folder);
     const failed = results.find((r) => r.exitCode !== 0);
     if (!failed) return true;
@@ -1248,8 +1256,13 @@ export class Flow {
       return ask(`Merge "${task.title}" into ${site.teamRepo.baseBranch}? ${checked[0]!.toUpperCase()}${checked.slice(1)}; the diff is ${lastRun?.diffLines ?? 0} lines. Merging there is outside the team's limits.${line ? ` ${line}.` : ''}`, site.teamRepo.baseBranch);
     }
     let failedGate: GateResult | undefined;
-    const recheck = async () => {
-      const results = await this.host.gates.run(this.gatesOf(task, site.repo), site.folder, { limits: this.host.gateLimits(site.folder, site.team) });
+    // The target moved, and the branch now holds both. A gate that names its folders is run again only where the two
+    // meet: both this work and what came in changed something there. Where only this work did, the gate passed on
+    // exactly that at the report; where only the other did, this work brings nothing new. A gate that names no
+    // folders checks everything, and so does every gate when git cannot say what each side changed.
+    const recheck = async (sides: Sides) => {
+      const again = this.gatesOf(task, site.repo).filter((gate) => !sides || !gate.paths?.length || (touches(sides.ours, gate.paths) && touches(sides.theirs, gate.paths)));
+      const results = await this.host.gates.run(again, site.folder, { limits: this.host.gateLimits(site.folder, site.team) });
       await discardChanges(site.folder);
       failedGate = results.find((r) => r.exitCode !== 0);
       return failedGate === undefined;
