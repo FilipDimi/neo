@@ -976,12 +976,14 @@ export class Flow {
     const site = this.site(task);
     const gates = site ? this.gatesOf(task, site.repo, store.getRun(this.db, runId)?.claimedGates ?? []) : [];
     if (!site || gates.length === 0) return true;
-    // A gate this run already passed on exactly these files is not run again: the engine ran it then, and nothing is different.
+    // A gate already passed on exactly these files is not run again: it was really run then, and nothing is different.
+    // By any run of the task: the one reporting, one before it that was sent back and changed nothing, a reviewer, the
+    // lead while it planned. The engine's own results count as the ones a run asked for do.
     const tree = await treeOf(site.folder);
     // Only for a gate marked as depending on the files alone, and only its result as the gate is defined now: another gate
     // may read what is committed, or lean on something the session had running, and would go differently here.
-    const passed = (gate: Gate) =>
-      tree && gate.byFiles ? (store.getRun(this.db, runId)?.askedGates ?? []).findLast((result) => result.name === gate.name && result.command === gate.command && result.tree === tree && result.exitCode === 0) : undefined;
+    const earlier = tree ? store.runsOf(this.db, task.id).flatMap((run) => [...run.gateResults, ...(run.askedGates ?? [])]).filter((result) => !result.reused && result.tree === tree && result.exitCode === 0) : [];
+    const passed = (gate: Gate) => (gate.byFiles ? earlier.filter((result) => result.name === gate.name && result.command === gate.command).sort((a, b) => (a.at ?? '').localeCompare(b.at ?? '')).at(-1) : undefined);
     const stands = gates.flatMap((gate) => passed(gate) ?? []).map((result) => ({ ...result, reused: true }));
     if (stands.length > 0) this.change((tx) => void stands.map((result) => tx.emit({ kind: 'gate_finished', runId, taskId: task.id, result })));
     const waits = this.waits(runId, task);

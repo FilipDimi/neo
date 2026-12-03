@@ -31,10 +31,10 @@ export const Gate = z.object({
   lock: z.string().nullable(),
   /**
    * Its result depends on nothing but the files in the folder: not on what is committed, not on anything running
-   * beside it. Only then does a pass the employee's own run got on exactly the committed files stand at the commit,
+   * beside it. Only then does a pass that any run of the task got on exactly the committed files stand at the commit,
    * without the gate being run a second time.
    */
-  byFiles: z.boolean().optional().describe('true only for a gate whose result depends on nothing but the files in the folder (not on git history, not on a running service): a pass on exactly the committed files is then not run again at the commit'),
+  byFiles: z.boolean().optional().describe('true only for a gate whose result depends on nothing but the files in the folder (not on git history, not on a running service): a pass that any run of the task got on exactly the committed files is then not run again at the commit'),
 });
 export type Gate = z.infer<typeof Gate>;
 

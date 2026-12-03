@@ -8,7 +8,7 @@ import type { Gate } from '../../src/shared/types.ts';
 import { companyNow } from '../../src/supervisor/companyNow.ts';
 import { called, looked, newWatch, refusal, refused, resulted, undelivered } from '../../src/supervisor/progress.ts';
 import { inProcess, type InProcess } from '../fixtures/inProcess.ts';
-import { staged, type Scene } from '../fixtures/staged.ts';
+import { looked as cited, staged, type Scene } from '../fixtures/staged.ts';
 import { employee, gitRepo, repo, team, tempDir, world, type World } from '../helpers.ts';
 
 // Real git and real gates.
@@ -32,13 +32,14 @@ const GATES: Gate[] = [
 const ran = (folder: string, log = 'runs.log'): number => (fs.existsSync(path.join(folder, log)) ? fs.readFileSync(path.join(folder, log), 'utf8').trim().split('\n').length : 0);
 type Setup = { w: World; fixture: InProcess; repoPath: string };
 
-function oneWorker(play: (scene: Scene) => Promise<void> | void, over: { everyTurn?: boolean } = {}): Setup {
+function oneWorker(play: (scene: Scene) => Promise<void> | void, over: { everyTurn?: boolean; reviewer?: boolean } = {}): Setup {
   const fixture = inProcess(staged(play, over));
   const repoPath = gitRepo(['team'], { 'README.md': 'hello\n', '.gitignore': '*.log\n' });
   const w = (open = world(fixture.spawn, {
     repos: [repo({ path: repoPath, gates: GATES })],
     teams: [team({ selfManaged: true, repos: [{ repoId: 'repo1', baseBranch: 'team', mergeTarget: 'team' }] })],
-    employees: [employee({ capabilities: ['read_files', 'run_commands', 'write_code'] })],
+    // With a reviewer, the work is read by a teammate before it lands, and can be sent back.
+    employees: [employee({ capabilities: ['read_files', 'run_commands', 'write_code'] }), ...(over.reviewer ? [employee({ id: 'emp2', name: 'Grace', capabilities: ['read_files', 'run_commands'] })] : [])],
   }));
   return { w, fixture, repoPath };
 }
@@ -51,7 +52,7 @@ async function drain({ w, fixture }: Setup, max = 40): Promise<void> {
     quiet = store.liveRuns(w.db).length === 0 && store.openRequests(w.db).length === 0 ? quiet + 1 : 0;
   }
 }
-const task = (setup: Setup, gates: string[] = []) => setup.w.sup.createTask({ teamId: 'team1', assigneeId: 'emp1', title: 'Greet', brief: 'Write the greeting.', doneCondition: 'It greets.', gates });
+const task = (setup: Setup, gates: string[] = [], reviewerId: string | null = null) => setup.w.sup.createTask({ teamId: 'team1', assigneeId: 'emp1', reviewerId, title: 'Greet', brief: 'Write the greeting.', doneCondition: 'It greets.', gates });
 
 describe('a gate is not run twice on the same files', () => {
   it('lets a pass stand: asked again with nothing changed, the gate is not run', async () => {
@@ -177,6 +178,61 @@ describe('a gate is not run twice on the same files', () => {
     expect(run!.gateResults[0]!.tree).toBe(run!.askedGates![0]!.tree);
     expect(readEvents(setup.w.db, 0, 10_000).filter((row) => row.event.kind === 'gate_started').length).toBe(0);
     expect(folder).not.toBe('');
+  });
+
+  const started = (setup: Setup): number => readEvents(setup.w.db, 0, 10_000).filter((row) => row.event.kind === 'gate_started').length;
+  // Sent back once for something that turns out to need no change, the author reports the same files a second time.
+  const sentBackOnce = (gate: string) => {
+    let reviews = 0;
+    let reports = 0;
+    const setup = oneWorker(
+      async (s) => {
+        if (s.mode === 'review') {
+          const unsure = { severity: 'blocking', file: 'GREETING.md', line: 1, title: 'Is one word enough?', why: 'The brief may want a sentence.', fix: 'Check the brief.' };
+          return void (await s.engine('submit_review', ++reviews === 1 ? { verdict: 'send_back', notes: 'Check the brief.', findings: [unsure] } : { verdict: 'approve', notes: '', ...cited(s) }));
+        }
+        if (++reports === 1) s.write('GREETING.md', 'hello\n');
+        await s.engine('report_done', { summary: reports === 1 ? 'Greets.' : 'The brief asks for one word: nothing to change.' });
+      },
+      { reviewer: true },
+    );
+    return { setup, made: task(setup, [gate], 'emp2') };
+  };
+
+  it('does not run a marked gate again at the commit when an earlier run of the task passed it on exactly the committed files', async () => {
+    const { setup, made } = sentBackOnce('pure');
+    await drain(setup);
+    expect(store.getTask(setup.w.db, made.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    const work = store.runsOf(setup.w.db, made.id).filter((run) => run.mode === 'work');
+    expect(work).toHaveLength(2);
+    // The engine ran it once, for the first report. For the second, on the same files, that result stands and is said to be the earlier one.
+    expect(work[0]!.gateResults).toMatchObject([{ name: 'pure', exitCode: 0 }]);
+    expect(work[0]!.gateResults[0]!.reused).toBeUndefined();
+    expect(work[1]!.gateResults).toMatchObject([{ name: 'pure', exitCode: 0, reused: true, tree: work[0]!.gateResults[0]!.tree, at: work[0]!.gateResults[0]!.at }]);
+    expect(started(setup)).toBe(1);
+  });
+
+  it('runs a gate that is not marked for every report, the same files or not', async () => {
+    const { setup, made } = sentBackOnce('greeting');
+    await drain(setup);
+    expect(store.getTask(setup.w.db, made.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    const work = store.runsOf(setup.w.db, made.id).filter((run) => run.mode === 'work');
+    expect(work.map((run) => run.gateResults.map((result) => result.reused))).toEqual([[undefined], [undefined]]);
+    expect(started(setup)).toBe(2);
+  });
+
+  it('runs a marked gate again when the earlier run of the task failed it on these files: only a pass stands', async () => {
+    let reports = 0;
+    const setup = oneWorker(async (s) => {
+      // Nothing is written the first two times, so the gate fails; the second report is of the same files, and the gate is run on them again.
+      if (++reports === 3) s.write('GREETING.md', 'hello\n');
+      await s.engine('report_done', { summary: 'Greets.' });
+    });
+    const made = task(setup, ['pure']);
+    await drain(setup);
+    const work = store.runsOf(setup.w.db, made.id).filter((run) => run.mode === 'work');
+    expect(work.slice(0, 2).map((run) => run.gateResults.map((result) => [result.exitCode, result.reused]))).toEqual([[[1, undefined]], [[1, undefined]]]);
+    expect(work[0]!.gateResults[0]!.tree).toBe(work[1]!.gateResults[0]!.tree);
   });
 
   it('runs it at the commit when the files changed after the pass', async () => {
