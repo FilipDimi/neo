@@ -130,7 +130,7 @@ export type Question = { from: string; text: string; choices: string[] };
 export type Previous = { by: string; findings: Finding[] };
 /** A task its lead split, put together again: who did that, and the parts, each reviewed on its own already. */
 export type Whole = { by: string; parts: { title: string; by: string }[] };
-export type Material = { summary?: string | null; diffStat?: string; patch?: string; gateResults?: GateResult[]; checks?: VerifiedCheck[] | undefined; notes?: string; mergeState?: string; parts?: Part[]; question?: Question; previous?: Previous; whole?: Whole; meeting?: ReviewMeeting };
+export type Material = { /** A review by the lead of another team, of what the work changes in that team's folders. */ shared?: { of: string; team: string; folders: string[]; files: string[] }; summary?: string | null; diffStat?: string; patch?: string; gateResults?: GateResult[]; checks?: VerifiedCheck[] | undefined; notes?: string; mergeState?: string; parts?: Part[]; question?: Question; previous?: Previous; whole?: Whole; meeting?: ReviewMeeting };
 
 /** A lead reviewing a meeting's design for its team: what the meeting is about, its own position, and what the design proposes. */
 function meetingLines(meeting: ReviewMeeting): string {
@@ -187,6 +187,8 @@ export function buildFirstTurn(input: {
   self?: Employee;
   /** A member's first run on a ticket its lead cut, with a lead there to answer: it is invited to object before it starts. */
   firstWord?: boolean;
+  /** Folders of the repository that are another team's, where a change of this task's is reviewed by that team's lead. */
+  elsewhere?: { team: string; lead: string; folders: string[] }[];
 }): string {
   const { task, mode, team, repo, material = {} } = input;
   const gates = task.gates.map((name) => {
@@ -253,6 +255,10 @@ End with one or two plain sentences to the user: what you created and for whom, 
     `Done when: ${task.doneCondition.trim() || 'the brief is fulfilled.'}`,
     `Gates the engine runs on this task: ${gates.join(', ') || 'none'}`,
     `Files this task owns: ${task.ownership.join(', ') || 'everything in your folder'}`,
+    // Not for a reviewer, who changes nothing.
+    ...(mode !== 'review' && input.elsewhere?.length
+      ? [`Folders that are another team's: ${input.elsewhere.map((other) => `${other.folders.join(', ')} (${other.team}, led by ${other.lead})`).join('; ')}. Where the task cannot be done without a change there, make it, and keep it small: that team's lead reviews it before the work lands.`]
+      : []),
   ].join('\n\n');
 
   switch (mode) {
@@ -303,6 +309,10 @@ ${
 
 You are reviewing this work, not doing it. The changed files are in your folder; read them.
 ${material.meeting ? meetingLines(material.meeting) : ''}${
+  material.shared
+    ? `\nThis is work of the team ${material.shared.of}. It changes files in the folders of your team, ${material.shared.team} (${material.shared.folders.join(', ')}): ${material.shared.files.join(', ')}. Your review is of those changes only, and they are what is shown below: whether they are right for what your team keeps there, and for everyone else who builds on it. Approve them, or send them back and say what must change. The rest of the work is not yours to judge: its own team reviews it.\n`
+    : ''
+}${
   material.whole
     ? `\nThis is the whole task, put together by ${material.whole.by} from these sub-tasks, each of which was reviewed and approved on its own:\n${material.whole.parts.map((part) => `- "${part.title}", by ${part.by}`).join('\n')}\nDo not review the parts again. Review how they fit: what one part assumes of another, what fell between them, what was changed in putting them together, and whether the whole meets the done-condition.\n`
     : ''
@@ -323,7 +333,7 @@ ${material.diffStat?.trim() || '(no diff)'}
 Gates, run by the engine:
 ${material.gateResults && material.gateResults.length > 0 ? gateLines(material.gateResults) : '(none)'}
 ${stillFailing(material.gateResults)}${material.patch ? `\nThe patch${material.patch.endsWith('…') ? ' (cut short; read the files for the rest)' : ''}:\n\`\`\`diff\n${material.patch}\n\`\`\`\n` : ''}
-Check the work against the brief and the done-condition, as someone who has to sign it off. Give what you find as findings, each with its file, the line if there is one, what is wrong, why it matters and what would fix it. Mark a finding blocking when it must be fixed before this lands: a bug, something the brief or the done-condition asks for that is missing, a company rule broken, a risk to data or security. Mark it minor when it is worth knowing and should hold nothing up.
+${material.shared ? 'Check those changes as the one who keeps these folders and answers for what is in them.' : 'Check the work against the brief and the done-condition, as someone who has to sign it off.'} Give what you find as findings, each with its file, the line if there is one, what is wrong, why it matters and what would fix it. Mark a finding blocking when it must be fixed before this lands: a bug, something the brief or the done-condition asks for that is missing, a company rule broken, a risk to data or security. Mark it minor when it is worth knowing and should hold nothing up.
 Then call mcp__engine__submit_review: "approve" when nothing is blocking, "send_back" when something is, or "escalate" if someone above you has to decide.
 In mcp__engine__submit_review, list in checks what you checked yourself: a gate by its name (run it first with mcp__engine__run_gate, or name it and the engine runs it before your approval takes effect), or a file and the line you read. An approval with nothing listed is refused. What the author checked is above as the engine verified it: rely on that, never on the author's own words about it.`;
     case 'integrate':

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { changedFiles, commitAll, NestedRepoError } from '../../src/git/commit.ts';
+import { blobsAt, changedFiles, commitAll, NestedRepoError, patch } from '../../src/git/commit.ts';
 import { createFolder } from '../../src/git/folder.ts';
 import { gitIn, gitRepo, tempDir } from '../helpers.ts';
 
@@ -112,5 +112,38 @@ describe('changedFiles', () => {
     fs.writeFileSync(path.join(dir, 'mine/naïve café.md'), 'x\n');
     await commitAll(dir, AUTHOR, 'Moved', 'task/thing-abc123');
     expect(await changedFiles(dir, 'origin/team')).toEqual(['billing/charge.ts', 'mine/charge.ts', 'mine/naïve café.md']);
+  });
+});
+
+describe('what a file holds at the last commit', () => {
+  it('names each file by its content, the same for the same content, and leaves out a file that is not there', async () => {
+    const { dir } = await folder({ 'README.md': 'hello\n', 'backend/router.md': 'routes\n', 'backend/[id].md': 'routes\n' });
+    const before = await blobsAt(dir, ['backend/router.md', 'backend/[id].md', 'backend/none.md', 'README.md']);
+    expect(Object.keys(before).sort()).toEqual(['README.md', 'backend/[id].md', 'backend/router.md']);
+    expect(before['backend/router.md']).toMatch(/^[0-9a-f]{40}$/);
+    expect(before['backend/[id].md']).toBe(before['backend/router.md']);
+    // A folder is not a file: naming one gives nothing, and never the files inside it.
+    expect(await blobsAt(dir, ['backend'])).toEqual({});
+    expect(await blobsAt(dir, [])).toEqual({});
+    // What is in the folder and not committed does not count; once committed, the name changes with the content.
+    fs.writeFileSync(path.join(dir, 'backend/router.md'), 'routes\n/people\n');
+    expect((await blobsAt(dir, ['backend/router.md']))['backend/router.md']).toBe(before['backend/router.md']);
+    await commitAll(dir, AUTHOR, 'A route', 'task/thing-abc123');
+    expect((await blobsAt(dir, ['backend/router.md']))['backend/router.md']).not.toBe(before['backend/router.md']);
+  });
+
+  it('shows the changes to some files only, each named exactly, when asked for those', async () => {
+    const { dir } = await folder({ 'README.md': 'hello\n', 'backend/router.md': 'routes\n', 'backend/[id].md': 'one\n', 'backend/i.md': 'i\n' });
+    fs.writeFileSync(path.join(dir, 'backend/router.md'), 'routes\n/people\n');
+    fs.writeFileSync(path.join(dir, 'backend/[id].md'), 'one, changed\n');
+    fs.writeFileSync(path.join(dir, 'backend/i.md'), 'i, changed\n');
+    fs.writeFileSync(path.join(dir, 'README.md'), 'hello, changed\n');
+    await commitAll(dir, AUTHOR, 'Changes', 'task/thing-abc123');
+    const shown = await patch(dir, 'origin/team', 100_000, [], ['backend/[id].md']);
+    // The name is not read as a pattern: "[id]" would otherwise also mean the file called i.
+    expect(shown).toContain('one, changed');
+    expect(shown).not.toContain('i, changed');
+    expect(shown).not.toContain('/people');
+    expect(await patch(dir, 'origin/team', 100_000)).toContain('hello, changed');
   });
 });

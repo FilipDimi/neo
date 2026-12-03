@@ -68,7 +68,19 @@ const isEnvFile = (file: string): boolean => /^\.env(\..+)?$/i.test(path.basenam
  * `protect` is the engine's own files (its token, its database): no session reads those.
  * `engineDirs` are folders of the task's repository that the engine writes and nobody else does (its decision files).
  */
-export type Radius = { task: Task; team: Team; employee: Employee; mode: RunMode; folder: string; company: Company; grants: Grant[]; protect?: string[] | undefined; engineDirs?: string[] | undefined };
+export type Radius = {
+  task: Task;
+  team: Team;
+  employee: Employee;
+  mode: RunMode;
+  folder: string;
+  company: Company;
+  grants: Grant[];
+  protect?: string[] | undefined;
+  engineDirs?: string[] | undefined;
+  /** True for a file in another team's folders: the task may change it, and that team's lead reviews the change before the work lands. */
+  reviewedElsewhere?: ((file: string) => boolean) | undefined;
+};
 
 /**
  * What a command may touch. A session's commands and a repository's gates get the same lists:
@@ -175,7 +187,8 @@ function judge(ctx: Radius, call: ToolCall): Verdict {
       // Not a card: there is nothing for the user to allow. The session is told where such a thing belongs and carries on.
       const engineDir = (ctx.engineDirs ?? []).find((dir) => relative === dir || relative.startsWith(`${dir}${path.sep}`));
       if (engineDir) return { allow: false, reason: `Refused: the engine writes the files in ${engineDir}, one for each decision on record, and nobody else does. A decision gets there by being recorded: mcp__engine__record_decision, which is a lead's tool (ask yours with mcp__engine__request_decision).` };
-      if (!owns(ctx.task.ownership, relative)) return refuse(`wants to change ${relative}, which is outside what this task owns (${ctx.task.ownership.join(', ')})`);
+      // Outside what the task owns, and not in another team's folders either: there, that team's lead looks at the change, and nobody is asked now.
+      if (!owns(ctx.task.ownership, relative) && !ctx.reviewedElsewhere?.(relative)) return refuse(`wants to change ${relative}, which is outside what this task owns (${ctx.task.ownership.join(', ')})`);
       return { allow: true };
     }
     // A refused read is not a card: reading a secret is never something to ask the user for. The session carries on without it.

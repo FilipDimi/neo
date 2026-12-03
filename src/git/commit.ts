@@ -73,6 +73,20 @@ export async function discardChanges(dir: string): Promise<void> {
   await must(dir, ['clean', '-fdq']);
 }
 
+/** What each of the files holds at the folder's last commit, as git names its content. A file that is not there is not in the answer. */
+export async function blobsAt(dir: string, files: string[]): Promise<Record<string, string>> {
+  assertOwnGitDir(dir);
+  if (files.length === 0) return {};
+  const listed = await must(dir, ['ls-tree', '-r', '-z', 'HEAD', '--', ...files]);
+  const wanted = new Set(files);
+  const blobs: Record<string, string> = {};
+  for (const entry of listed.split('\0').filter(Boolean)) {
+    const [meta, name] = entry.split('\t');
+    if (name && wanted.has(name)) blobs[name] = meta!.split(' ')[2]!;
+  }
+  return blobs;
+}
+
 const lines = (text: string): string[] => text.split('\n').filter(Boolean);
 // A diff is computed by git itself: no outside diff program and no converter named in the repository.
 const PLAIN = ['--no-ext-diff', '--no-textconv'];
@@ -80,16 +94,18 @@ const PLAIN = ['--no-ext-diff', '--no-textconv'];
 /** What the branch changed since it left its base. */
 /** Everything, but for folders that are not the work's own (the engine's decision files): as git is told to leave them out. */
 export const without = (folders: string[] = []): string[] => (folders.length === 0 ? [] : ['--', '.', ...folders.map((folder) => `:(exclude)${folder}`)]);
+/** Only these files, each by its exact name, when some are given; otherwise everything but the folders left out. */
+const among = (only: string[], leaveOut: string[]): string[] => (only.length === 0 ? without(leaveOut) : ['--', ...only.map((file) => `:(literal)${file}`)]);
 
-export async function diffStat(dir: string, base: string, leaveOut: string[] = []): Promise<{ files: number; lines: number; text: string }> {
-  const short = await must(dir, ['diff', ...PLAIN, '--shortstat', `${base}...HEAD`, ...without(leaveOut)]);
+export async function diffStat(dir: string, base: string, leaveOut: string[] = [], only: string[] = []): Promise<{ files: number; lines: number; text: string }> {
+  const short = await must(dir, ['diff', ...PLAIN, '--shortstat', `${base}...HEAD`, ...among(only, leaveOut)]);
   const count = (pattern: RegExp) => Number(pattern.exec(short)?.[1] ?? 0);
-  const text = await must(dir, ['diff', ...PLAIN, '--stat', `${base}...HEAD`, ...without(leaveOut)]);
+  const text = await must(dir, ['diff', ...PLAIN, '--stat', `${base}...HEAD`, ...among(only, leaveOut)]);
   return { files: count(/(\d+) files? changed/), lines: count(/(\d+) insertions?/) + count(/(\d+) deletions?/), text };
 }
 
-export async function patch(dir: string, base: string, capBytes: number, leaveOut: string[] = []): Promise<string> {
-  const full = await must(dir, ['diff', ...PLAIN, `${base}...HEAD`, ...without(leaveOut)]);
+export async function patch(dir: string, base: string, capBytes: number, leaveOut: string[] = [], only: string[] = []): Promise<string> {
+  const full = await must(dir, ['diff', ...PLAIN, `${base}...HEAD`, ...among(only, leaveOut)]);
   return full.length <= capBytes ? full : `${full.slice(0, capBytes)}…`;
 }
 

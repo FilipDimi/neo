@@ -15,6 +15,11 @@ export function owns(ownership: string[], file: string): boolean {
   return ownership.length === 0 || ownership.some((owner) => within(tidy(file), tidy(owner)));
 }
 
+/** How closely a list names a file: the length of its longest entry that holds the file, or -1 when none does. */
+export function nearness(entries: string[], file: string): number {
+  return Math.max(-1, ...entries.map(tidy).filter((entry) => entry !== '' && within(tidy(file), entry)).map((entry) => entry.length));
+}
+
 /** True when one of the files is in the folders (or is one of the files) named. Naming none means everything. */
 export function touches(files: string[], paths: string[] | undefined): boolean {
   return !paths || paths.length === 0 || files.some((file) => owns(paths, file));

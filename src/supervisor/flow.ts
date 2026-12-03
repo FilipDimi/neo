@@ -10,7 +10,7 @@ import { apply, type Tx } from '../db/apply.ts';
 import type { Paths } from '../db/dataDir.ts';
 import type { Db } from '../db/open.ts';
 import * as store from '../db/store.ts';
-import { addedLines, changedFiles, commitAll, diffStat, discardChanges, midMerge, NestedRepoError, patch } from '../git/commit.ts';
+import { addedLines, blobsAt, changedFiles, commitAll, diffStat, discardChanges, midMerge, NestedRepoError, patch } from '../git/commit.ts';
 import { branchName, createFolder, publish, removeFolder } from '../git/folder.ts';
 import type { GateLimits, GateOptions, GateQueue } from '../git/gates.ts';
 import { git, must, type Identity } from '../git/git.ts';
@@ -36,6 +36,7 @@ import { buildDecidingTurn, buildFirstTurn, findingLines, type Part } from './de
 import { draftTurn, nextReviewer, positionTurn, reviewMaterial, settleMeeting, withApproval } from './meeting.ts';
 import { folderOf } from './jobs.ts';
 import { requestFor, reviewerFor } from './scheduler.ts';
+import { elsewhere, GONE, otherOwners, ownerOf, ownFolders, type Owner } from './shared.ts';
 import { canTransition } from './taskState.ts';
 
 const ENGINE: Identity = { name: 'Virtual Startup', email: 'engine@virtual-startup.invalid' };
@@ -173,7 +174,7 @@ export class Flow {
     // A meeting has nothing to merge: its author drafts the design from the positions.
     if (task.meeting) return { task: changes, firstTurn: draftTurn(this.db, ready, site.repo) };
     const mergeState = await this.mergeChildren(ready);
-    return { task: changes, firstTurn: buildFirstTurn({ task: ready, mode: 'integrate', team: site.team, repo: site.repo, teammates: [], remainingUsd: 0, material: { mergeState } }) };
+    return { task: changes, firstTurn: buildFirstTurn({ task: ready, mode: 'integrate', team: site.team, repo: site.repo, teammates: [], remainingUsd: 0, material: { mergeState }, elsewhere: elsewhere(otherOwners(this.db, ready), ready) }) };
   }
 
   /** Sub-tasks of the same split that this one waited for, done, with a branch: their work is what it builds on. */
@@ -546,7 +547,7 @@ export class Flow {
     this.change((tx, now) => {
       const handed: Task = { ...store.getTask(this.db, task.id)!, assigneeId: to.id, updatedAt: now.toISOString() };
       tx.emit({ kind: 'task_changed', task: handed, cause: 'edited' });
-      const firstTurn = buildFirstTurn({ task: handed, mode: 'work', team, repo: this.site(task)?.repo ?? null, teammates: [], remainingUsd: 0, material: { notes } });
+      const firstTurn = buildFirstTurn({ task: handed, mode: 'work', team, repo: this.site(task)?.repo ?? null, teammates: [], remainingUsd: 0, material: { notes }, elsewhere: elsewhere(otherOwners(this.db, handed), handed) });
       tx.emit({ kind: 'run_requested', request: store.newRequest({ taskId: task.id, mode: 'work', employeeId: to.id, reason: 'new', firstTurn }, now) });
     });
     return { ok: true, text: `Recorded: "${task.title}" is ${to.name}'s now, with your words. End your turn now.` };
@@ -932,7 +933,8 @@ export class Flow {
   }
 
   /** Ownership is checked after the work as well as before it: a command can change a file no tool call named. */
-  private ownershipHolds(run: Run, files: string[], task: Task, whole = false): boolean {
+  /** Of these files, those the task may not change by its own right: outside what it owns, and not accepted on a card. */
+  private strays(task: Task, files: string[]): string[] {
     // What the user has accepted on this task or on one of its parts stays accepted: it is not asked about a second time.
     const mine = new Set([task.id, ...store.listTasks(this.db, { parentId: task.id }).map((child) => child.id)]);
     const accepted = new Set(
@@ -941,7 +943,15 @@ export class Flow {
         .filter((card) => card.kind === 'ownership' && card.taskId !== null && mine.has(card.taskId) && card.answer?.optionId === 'accept')
         .flatMap((card) => (Array.isArray(card.subject?.files) ? card.subject.files : [])),
     );
-    const strays = outside(files, task.ownership).filter((file) => !accepted.has(file));
+    return outside(files, task.ownership).filter((file) => !accepted.has(file));
+  }
+
+  private ownershipHolds(run: Run, files: string[], task: Task, whole = false): boolean {
+    // A file in another team's folders is not asked about on a card: that team's lead reviews the change before the
+    // work lands. What is left is a file that is in nobody's folders, and that is asked as before.
+    const owners = otherOwners(this.db, task);
+    const own = ownFolders(this.db, task);
+    const strays = this.strays(task, files).filter((file) => !ownerOf(owners, own, file));
     if (strays.length === 0) return true;
     const name = store.getEmployee(this.db, run.employeeId)?.name ?? 'An employee';
     this.change((tx, now) =>
@@ -957,6 +967,51 @@ export class Flow {
       }),
     );
     return false;
+  }
+
+  /**
+   * The next team whose lead has to look at the work: one whose folders it changed a file in, as the file now is.
+   * What that lead approved before, on this task or on one of its parts, stands for as long as the file holds what it
+   * held then. Null when there is none: no such file, or every one approved as it is.
+   */
+  private async ownerToAsk(task: Task, authorId: string): Promise<{ owner: Owner; files: string[] } | null> {
+    const site = this.site(task);
+    if (!site || task.meeting || task.ownership.length === 0) return null;
+    const owners = otherOwners(this.db, task);
+    if (owners.length === 0) return null;
+    const own = ownFolders(this.db, task);
+    const strays = this.strays(task, this.withoutRecord(task, await this.changed(task))).filter((file) => ownerOf(owners, own, file));
+    if (strays.length === 0) return null;
+    const now = await blobsAt(site.folder, strays);
+    const approvals = [task, ...store.listTasks(this.db, { parentId: task.id })].flatMap((one) => one.ownerApprovals ?? []);
+    for (const owner of owners) {
+      // Nobody reviews its own work: a file its lead wrote into its own team's folders, on another team's task, is that lead's already.
+      if (owner.lead.id === authorId) continue;
+      const files = strays.filter((file) => ownerOf(owners, own, file)!.team.id === owner.team.id && !approvals.some((approval) => approval.teamId === owner.team.id && approval.files[file] === (now[file] ?? GONE)));
+      if (files.length > 0) return { owner, files };
+    }
+    return null;
+  }
+
+  /**
+   * The lead of another team approved what the work changes in that team's folders. That is kept with the task, each
+   * file with what it holds; then whoever reviews the work next is asked, and when nobody is left it lands. False when
+   * the approval was not such a review.
+   */
+  private async ownerApproved(review: Run, task: Task): Promise<boolean> {
+    if (task.state === 'done' || task.state === 'failed') return false;
+    const site = this.site(task);
+    const author = store.runsOf(this.db, task.id).findLast(authored);
+    const asked = site && author ? await this.ownerToAsk(task, author.employeeId) : null;
+    if (!site || !author || !asked || asked.owner.lead.id !== review.employeeId) return false;
+    const held = await blobsAt(site.folder, asked.files);
+    const files = Object.fromEntries(asked.files.map((file) => [file, held[file] ?? GONE]));
+    this.change((tx, now) => {
+      const current = store.getTask(this.db, task.id)!;
+      tx.emit({ kind: 'task_changed', task: { ...current, ownerApprovals: [...(current.ownerApprovals ?? []), { teamId: asked.owner.team.id, by: review.employeeId, at: now.toISOString(), files }], updatedAt: now.toISOString() }, cause: 'edited' });
+    });
+    await this.workAccepted(author, store.getTask(this.db, task.id)!);
+    return true;
   }
 
   /**
@@ -1087,7 +1142,9 @@ export class Flow {
     const team = store.getTeam(this.db, task.teamId)!;
     // A meeting's design is reviewed by every other lead in the meeting, one after another; anyone else's work by its reviewer.
     const next = task.meeting ? nextReviewer(this.db, task) : null;
-    const reviewerId = task.meeting ? (next?.lead.id ?? null) : reviewerFor(task, team, run.employeeId, store.allEmployees(this.db));
+    // What it changed in another team's folders goes to that team's lead first, one team after another; then to its own reviewer.
+    const shared = await this.ownerToAsk(task, run.employeeId);
+    const reviewerId = task.meeting ? (next?.lead.id ?? null) : shared ? shared.owner.lead.id : reviewerFor(task, team, run.employeeId, store.allEmployees(this.db));
     const reviewer = reviewerId ? store.getEmployee(this.db, reviewerId) : undefined;
     if (!reviewer || reviewer.fired) return this.finish(task.id);
     const site = this.site(task);
@@ -1097,15 +1154,19 @@ export class Flow {
     // Reviews of the work as it now is do not count: on a meeting another lead may have approved it already, and that settles nothing of what was found before.
     const runs = store.runsOf(this.db, task.id);
     const lastVerdict = runs.slice(0, Math.max(0, runs.findLastIndex(authored))).findLast((earlier) => earlier.mode === 'review' && (earlier.reason === VERDICT.send_back || earlier.reason === VERDICT.approve));
-    const before = lastVerdict?.reason === VERDICT.send_back && (lastVerdict.findings?.length ?? 0) > 0 ? lastVerdict : undefined;
-    const parts = this.partsOfTask(task.id).filter((child) => child.state === 'done');
+    // What another team's lead found in its own folders is that lead's to check again, and nobody else's.
+    const ofOwner = (review: Run) => store.getEmployee(this.db, review.employeeId)?.teamId !== task.teamId && otherOwners(this.db, task).some((owner) => owner.lead.id === review.employeeId);
+    const before = lastVerdict?.reason === VERDICT.send_back && (lastVerdict.findings?.length ?? 0) > 0 && (shared ? lastVerdict.employeeId === reviewer.id : !ofOwner(lastVerdict)) ? lastVerdict : undefined;
+    const parts = shared ? [] : this.partsOfTask(task.id).filter((child) => child.state === 'done');
     const nameOf = (id: string | null | undefined): string => (id && store.getEmployee(this.db, id)?.name) || 'someone';
     const material = {
       ...(next ? { meeting: reviewMaterial(this.db, task, next.team) } : {}),
+      ...(shared ? { shared: { of: team.name, team: shared.owner.team.name, folders: shared.owner.folders, files: shared.files } } : {}),
       summary: run.summary,
       gateResults: run.gateResults,
       checks: run.checks,
-      ...(site && base ? { diffStat: (await diffStat(site.folder, base, this.engines(site.repo))).text, patch: await patch(site.folder, base, PATCH_CAP, this.engines(site.repo)) } : {}),
+      // Another team's lead is shown what changed in its folders, and no more.
+      ...(site && base ? { diffStat: (await diffStat(site.folder, base, this.engines(site.repo), shared?.files)).text, patch: await patch(site.folder, base, PATCH_CAP, this.engines(site.repo), shared?.files) } : {}),
       ...(before ? { previous: { by: nameOf(before.employeeId), findings: before.findings! } } : {}),
       ...(parts.length > 0 ? { whole: { by: nameOf(run.employeeId), parts: parts.map((child) => ({ title: child.title, by: nameOf(store.runsOf(this.db, child.id).findLast(authored)?.employeeId ?? child.assigneeId) })) } } : {}),
     };
@@ -1159,6 +1220,7 @@ export class Flow {
     }
     const current = store.getTask(this.db, task.id);
     if (current?.meeting) return this.meetingApproved(review, current);
+    if (current && (await this.ownerApproved(review, current))) return;
     return this.finish(task.id);
   }
 

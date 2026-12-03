@@ -43,6 +43,7 @@ import { recover } from './recover.ts';
 import { isExpired, leaseMinutesFor, onFailure } from './lease.ts';
 import { forkSpawn, processes, type Processes, type Spawn, type WorkerLink } from './link.ts';
 import { pickNext, requestFor } from './scheduler.ts';
+import { otherOwners, ownerOf, ownFolders } from './shared.ts';
 
 type Tokens = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheWriteTokens: number };
 
@@ -927,7 +928,7 @@ export class Supervisor {
       return { allow: false, reason: looping };
     }
     const folder = folderOf(this.paths, task);
-    const verdict = judgeToolCall({ task, team, employee, mode: run.mode, folder, company, grants: store.grantsOf(this.db, task.id), protect: engineFiles(this.paths), engineDirs: this.engineDirs(task) }, call);
+    const verdict = judgeToolCall({ task, team, employee, mode: run.mode, folder, company, grants: store.grantsOf(this.db, task.id), protect: engineFiles(this.paths), engineDirs: this.engineDirs(task), reviewedElsewhere: this.reviewedElsewhere(task) }, call);
     const now = this.now();
     // A file another task on the same branch has changed and not landed is not written beside it. Looked at before anything
     // else is used up for the call (a grant to make it once).
@@ -1063,7 +1064,7 @@ export class Supervisor {
     const company = store.getCompany(this.db);
     if (!task || !employee || !team || !company) return;
     const folder = folderOf(this.paths, task);
-    if (judgeToolCall({ task, team, employee, mode: run.mode, folder, company, grants: [], protect: engineFiles(this.paths), engineDirs: this.engineDirs(task) }, call).allow) return;
+    if (judgeToolCall({ task, team, employee, mode: run.mode, folder, company, grants: [], protect: engineFiles(this.paths), engineDirs: this.engineDirs(task), reviewedElsewhere: this.reviewedElsewhere(task) }, call).allow) return;
     const named = String((call.input as { file_path?: unknown } | null)?.file_path ?? '');
     const now = this.now();
     apply(
@@ -1327,6 +1328,13 @@ export class Supervisor {
     const limits = commandLimits({ folder, team, company: company ?? { denyRead: [] }, envFiles: store.allRepos(this.db).flatMap((repo) => envFilesUnder(repo.path)), protect: engineFiles(this.paths) });
     // A team that may write Xcode's build folders builds with Xcode: its gates get what Xcode needs inside the sandbox.
     return { ...limits, blockPorts: [this.apiPort], xcode: team.sandboxWrite.includes(XCODE_BUILD_FOLDERS[0]!) };
+  }
+
+  /** Whether a file is in another team's folders, for this task: such a file may be changed, and that team's lead reviews the change. */
+  private reviewedElsewhere(task: Task): (file: string) => boolean {
+    const owners = otherOwners(this.db, task);
+    const own = ownFolders(this.db, task);
+    return (file) => owners.length > 0 && ownerOf(owners, own, file) !== null;
   }
 
   /** Runs a piece of engine work for a task. While it runs the task is not idle; if it throws, a card says so. */

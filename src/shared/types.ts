@@ -186,6 +186,11 @@ export const Task = z.object({
    * lead has approved its design since it was last sent back.
    */
   meeting: z.object({ topic: z.string(), question: z.string(), calledBy: z.string(), teams: z.array(id), approvedBy: z.array(id) }).optional(),
+  /**
+   * What it changed in another team's folders that that team's lead approved: each file with what it held then. A
+   * file changed again since is shown to that lead again.
+   */
+  ownerApprovals: z.array(z.object({ teamId: id, by: id, at: iso, files: z.record(z.string(), z.string()) })).optional(),
   /** On one team's position in a design meeting: written alone, and never committed, gated, reviewed or merged. */
   meetingRole: z.literal('position').optional(),
   createdAt: iso,

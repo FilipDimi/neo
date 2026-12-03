@@ -11,6 +11,7 @@ import type { EngineTool, WorkerJob } from '../worker/protocol.ts';
 import { sessionShape } from './blastRadius.ts';
 import { buildFirstTurn, buildSystemPrompt, type TeamView } from './definition.ts';
 import { readIndex } from './memory.ts';
+import { elsewhere, ownersAmong } from './shared.ts';
 
 export const MAX_TURNS: Record<RunMode, number> = { brief: 40, review: 40, route: 20, work: 150, integrate: 150 };
 
@@ -109,7 +110,7 @@ export function buildJob(input: JobInput): WorkerJob {
   // The first word on a ticket: only at its very start, for a member whose lead is there to read the answer.
   const lead = team.leadId ? input.teammates.find((mate) => mate.id === team.leadId) : undefined;
   const firstWord = run.mode === 'work' && request.reason === 'new' && Boolean(task.parentId) && !team.selfManaged && employee.id !== team.leadId && Boolean(lead && !lead.fired && lead.capabilities.includes('read_files'));
-  const first = request.firstTurn ?? buildFirstTurn({ task, mode: run.mode, team, repo: input.repo, teammates: input.teammates, remainingUsd: input.remainingUsd, teams: input.teams, board: input.board, chief: company.chiefOfStaffId === employee.id, admin, self: employee, firstWord });
+  const first = request.firstTurn ?? buildFirstTurn({ task, mode: run.mode, team, repo: input.repo, teammates: input.teammates, remainingUsd: input.remainingUsd, teams: input.teams, board: input.board, chief: company.chiefOfStaffId === employee.id, admin, self: employee, firstWord, elsewhere: elsewhere(ownersAmong(input.teams ?? [], task), task) });
   // A command may run long, but never longer than the lease: the Bash timeout sits two minutes under it.
   const bashTimeout = String(Math.max(1, run.leaseMinutes - 2) * 60_000);
   return {
