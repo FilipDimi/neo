@@ -129,6 +129,45 @@ describe("Morpheus's tools", () => {
     expect(store.allTeams(db).map((entry) => entry.name)).toEqual(['Office']);
   });
 
+  it('refuses a field a tool does not take, by name and by where it is, and changes nothing: it was dropped without a word', async () => {
+    const { db, use, repoPath } = setup();
+    const gate = { name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null };
+    // A gate's folders are `paths`. "path" was taken for nothing, and the gate was stored as one that checks everything.
+    await expect(use('set_gates', { repo: repoPath, gates: [gate, { ...gate, name: 'ios', path: ['ios'] }] })).rejects.toThrow(
+      /^set_gates does not take "path" \(in gates\[1\]\)\. Nothing was changed\. In gates it takes: name, command, timeoutMinutes, lock, paths, byFiles\./,
+    );
+    expect(store.getRepo(db, 'receipts')!.gates).toEqual([]);
+    await expect(use('update_team', { team: 'Rust', dailyCapUsd: 3, folders: ['backend'], owner: 'api' })).rejects.toThrow(/^update_team does not take "folders", "owner"\. Nothing was changed\. It takes: team, name, purpose, .*, owns, buildsWithXcode\./);
+    expect(store.getTeam(db, 'rust')!.dailyCapUsd).toBe(8);
+    // The engine may be older than the tools that called it: then the field is one it has yet to learn.
+    await expect(use('fire', { employee: 'api-engineer', archive: false })).rejects.toThrow(/If it is a field of a newer release, the company has to be restarted onto that release before it is taken\./);
+    expect(store.getEmployee(db, 'api')!.fired).toBeFalsy();
+    // Everything a tool does take still goes through, null and all.
+    expect(await use('update_team', { team: 'Rust', mergeTarget: null, owns: null })).toMatch(/Changed the team/);
+    expect(await use('set_gates', { repo: repoPath, gates: [{ ...gate, paths: ['README.md'], byFiles: true }] })).toMatch(/Gates of .*: rust/);
+  });
+
+  it("says so when a team is given a folder the repository does not have on the team's branch, where a misspelt one would leave the real folder nobody's", async () => {
+    const { use, repoPath } = setup();
+    // The backend is on the Rust team's branch only: main, the branch checked out, does not have it.
+    gitIn(repoPath, 'checkout', '-q', 'track/rust');
+    fs.mkdirSync(path.join(repoPath, 'backend/api'), { recursive: true });
+    fs.writeFileSync(path.join(repoPath, 'backend/api/main.rs'), 'fn main() {}\n');
+    gitIn(repoPath, 'add', '-A');
+    gitIn(repoPath, 'commit', '-q', '-m', 'backend');
+    gitIn(repoPath, 'checkout', '-q', 'main');
+    expect(await use('update_team', { team: 'Rust', owns: ['backend', 'backend/api/', 'backend/api/main.rs', 'README.md'] })).not.toMatch(/The repository has no/);
+    expect(await use('update_team', { team: 'Rust', owns: ['backend', 'bakend/jobs', 'infra'] })).toMatch(
+      /^Changed the team\. Rust \(.*its folders: backend, bakend\/jobs, infra\)\. The repository has no "bakend\/jobs", "infra" on track\/rust, the branch the team works from\. A team's tasks are held to its folders, and a change to them by another team goes to its lead, so check the spelling; a folder that is still to be made is fine\.$/,
+    );
+    // The same folder on another branch: what counts is the branch the team works from.
+    expect(await use('create_team', { name: 'Web', purpose: 'The site.', repo: 'receipts', baseBranch: 'track/ios', owns: ['backend', 'README.md'] })).toMatch(/^Created the team Web \(.*\)\. Hire its lead with lead: true\. The repository has no "backend" on track\/ios, the branch the team works from\./);
+    expect(await use('update_team', { team: 'Web', baseBranch: 'track/rust' })).not.toMatch(/The repository has no/);
+    // A change that leaves the folders and the branch alone says nothing about them.
+    await use('update_team', { team: 'Web', baseBranch: 'track/ios' });
+    expect(await use('update_team', { team: 'Web', purpose: 'The marketing site.' })).not.toMatch(/The repository has no/);
+  });
+
   it('refuses in words it can act on: an unknown team, person, model or skill, a branch that does not exist', async () => {
     const { use } = setup();
     await expect(use('hire', { team: 'Sales', name: 'x', role: 'x', model: 'Opus 5.5', tools: ['read_files'] })).rejects.toThrow(/no team "Sales".*Office, Rust/);

@@ -12,7 +12,7 @@ import { caller, runTool, TOOLS, type Ctx } from '../../src/mcp/tools.ts';
 import { recordDecision } from '../../src/supervisor/record.ts';
 import { inProcess, type InProcess } from '../fixtures/inProcess.ts';
 import { looked, staged, type Scene } from '../fixtures/staged.ts';
-import { employee, team, tempDir, world, type World } from '../helpers.ts';
+import { employee, gitRepo, team, tempDir, world, type World } from '../helpers.ts';
 
 const people = [
   employee({ id: 'neo', name: 'Neo', teamId: 'office', role: 'Chief of staff.', capabilities: ['read_files'] }),
@@ -208,6 +208,53 @@ describe("the company's tools for a Claude session", () => {
     expect(result.isError).toBe(true);
     expect(result.text).toMatch(/not running/);
     expect(result.text).toContain('npm run live');
+  });
+
+  it('hands the engine a setup field these tools do not know, at any depth, for the engine to take or refuse by name: a chat keeps the tools it started with, and they dropped what the engine had learned since', async () => {
+    const c = await company(() => {});
+    const repoPath = gitRepo();
+    const before = store.getCompany(c.w.db)!.concurrency;
+    const root = path.resolve(import.meta.dirname, '../..');
+    const transport = new StdioClientTransport({ command: path.join(root, 'node_modules/.bin/tsx'), args: [path.join(root, 'src/mcp/server.ts')], env: { ...(process.env as Record<string, string>), VS_PORT: String(c.port), VS_DATA_DIR: c.w.dir } });
+    const client = new Client({ name: 'test', version: '0' });
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const answer = (await client.callTool({ name, arguments: args })) as { content: { type: string; text: string }[]; isError?: boolean };
+      return { isError: answer.isError ?? false, text: answer.content[0]!.text };
+    };
+    try {
+      await client.connect(transport);
+      // The engine in this test is the same age as the tools, so it knows neither field: that it names them is how the test knows they arrived.
+      expect(await call('update_company', { concurrency: before + 1, runsAtOnce: 9 })).toEqual({ isError: true, text: expect.stringMatching(/^update_company does not take "runsAtOnce"\. Nothing was changed\./) });
+      expect(store.getCompany(c.w.db)!.concurrency).toBe(before);
+      expect(await call('add_repository', { path: repoPath, gates: [{ name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null, checks: ['backend'] }] })).toEqual({ isError: true, text: expect.stringMatching(/^add_repository does not take "checks" \(in gates\[0\]\)\. Nothing was changed\./) });
+      expect(store.allRepos(c.w.db).some((repo) => repo.path === repoPath)).toBe(false);
+      // What the tools do know is still said to the session, field by field, and a call that fits goes through.
+      const listed = await client.listTools();
+      const schema = (name: string) => JSON.stringify(listed.tools.find((tool) => tool.name === name)!.inputSchema);
+      expect(schema('update_team')).toContain('the branch the team works from, in that repository');
+      expect(schema('set_gates')).toMatch(/"timeoutMinutes".*"paths"|"paths".*"timeoutMinutes"/);
+      expect(await call('add_repository', { path: repoPath, gates: [{ name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null, paths: ['README.md'] }] })).toMatchObject({ isError: false, text: expect.stringMatching(/^Registered /) });
+      expect(store.allRepos(c.w.db).find((repo) => repo.path === repoPath)!.gates).toMatchObject([{ name: 'rust', paths: ['README.md'] }]);
+    } finally {
+      await client.close();
+    }
+  }, 30_000);
+
+  it('says so when the tools that called were loaded before they passed fields on: that copy drops what it does not know, and the engine cannot see what it never got', async () => {
+    const c = await company(() => {});
+    const origin = `http://127.0.0.1:${c.port}`;
+    // A call as a chat's tools made it before this: with the token, and with nothing that says the call is whole.
+    const old = async (tool: string, body: object) => {
+      const response = await fetch(`${origin}/api/admin/${tool}`, { method: 'POST', headers: { authorization: `Bearer ${loadToken(path.join(c.w.dir, 'token'))}`, origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return ((await response.json()) as { text?: string; error?: string }).text ?? '';
+    };
+    expect(await old('update_company', { concurrency: 2 })).toMatch(
+      /^Company: 2 runs at once \(was \d+\)\. This chat's setup tools were loaded before the release the company runs now: a field they do not know is dropped before it gets here, and nothing says so\. Check what is set above against what was asked, and reconnect the chat's neo tools to load the current ones\.$/,
+    );
+    // Reading the setup changes nothing, so nothing can have been lost on the way.
+    expect(await old('company_setup', {})).not.toMatch(/loaded before/);
+    // The tools as they are now say that the call is whole.
+    expect((await c.use('update_company', { concurrency: 3 })).text).toMatch(/^Company: 3 runs at once \(was 2\)\.$/);
   });
 
   it('is a server a Claude session can start: it lists its tools and answers through them', async () => {

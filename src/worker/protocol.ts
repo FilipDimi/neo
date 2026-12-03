@@ -3,7 +3,7 @@
  */
 import { z } from 'zod';
 import type { RuntimeEvent, ToolCall } from '../shared/runtime.ts';
-import { ADMIN_INPUT, ADMIN_TOOLS } from '../shared/adminTools.ts';
+import { ADMIN_OFFERED, ADMIN_TOOLS } from '../shared/adminTools.ts';
 import { Capability, Effort, Finding, RunMode } from '../shared/types.ts';
 
 /** One thing a report or review says was checked: a gate of the task's repository, a command this run ran, or a file of the work. */
@@ -135,7 +135,8 @@ export const TOOL_INPUT = {
   wait_for: z.object({ task: z.string().min(1), why: z.string().min(1) }),
   call_meeting: z.object({ topic: z.string().trim().min(1).max(120), question: z.string().trim().min(1), teams: z.array(z.string().min(1)).min(1).max(8), author: z.string().min(1) }),
   contract_version: z.object({ change: z.enum(['breaking', 'adds', 'wording']), summary: z.string().trim().min(1), decisions: z.array(z.string().min(1)).optional(), ticket: z.string().min(1).optional() }),
-  ...ADMIN_INPUT,
+  // The setup tools keep the fields they do not name: the engine, which checks each call in full, refuses such a field by name where a worker would drop it.
+  ...ADMIN_OFFERED,
 } satisfies Record<EngineTool, z.ZodType>;
 
 export type SubtaskProposal = z.infer<typeof TOOL_INPUT.propose_subtasks>['subtasks'][number];

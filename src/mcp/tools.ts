@@ -7,7 +7,7 @@
  * the screen cannot do.
  */
 import { z } from 'zod';
-import { ADMIN_DESCRIPTION, ADMIN_INPUT, ADMIN_TOOLS } from '../shared/adminTools.ts';
+import { ADMIN_DESCRIPTION, ADMIN_OFFERED, ADMIN_TOOLS, WHOLE_CALL } from '../shared/adminTools.ts';
 import type { Decision, Employee, Message, RecordEntry, Run, Task, Team } from '../shared/types.ts';
 import { checkedLine, countsCost } from '../shared/view.ts';
 
@@ -20,7 +20,8 @@ export type Ctx = {
   /** Starts the engine on this machine when it is not running. Only the real server has one. */
   start?: () => Promise<string>;
 };
-export type Tool = { name: string; description: string; input: z.ZodRawShape; run(args: Record<string, unknown>, ctx: Ctx): Promise<string> };
+/** `input` is the fields a tool takes; given as a whole object, it also says what becomes of a field the tool does not name (a setup tool passes it on). */
+export type Tool = { name: string; description: string; input: z.ZodRawShape | z.ZodObject; run(args: Record<string, unknown>, ctx: Ctx): Promise<string> };
 
 /** What is said to every session that has these tools, before it uses one. */
 export const INSTRUCTIONS = `This is the user's line to their chief of staff (Neo, unless they renamed it) and the company it runs. When the user says "ask Neo", "tell Neo" or names the company, use chat: Neo knows every board and turns a request into tasks on the right team. These tools reach a company of AI employees that runs on this Mac: teams with boards of tasks, a chief of staff who answers questions and turns requests into tasks, and cards for the decisions that are the user's alone. The same company is on screen at http://127.0.0.1:4317.
@@ -249,12 +250,14 @@ export const TOOLS: Tool[] = [
   },
 ];
 
-// The setup tools: the same ones Morpheus has inside the company, called straight through the engine's API.
+// The setup tools: the same ones Morpheus has inside the company, called straight through the engine's API. This server
+// is started once by its chat and outlives releases, so the engine it calls can know fields this copy does not: what a
+// call carries besides the fields named here goes to the engine as it came, and the engine takes it or refuses it by name.
 for (const name of ADMIN_TOOLS) {
   TOOLS.push({
     name,
     description: `${ADMIN_DESCRIPTION[name]} Changes the company's setup at once: use it only when the user asked for that change.`,
-    input: ADMIN_INPUT[name].shape,
+    input: ADMIN_OFFERED[name],
     run: async (args, ctx) => (await ctx.call<{ text: string }>('POST', `/api/admin/${name}`, args)).text,
   });
 }
@@ -265,7 +268,7 @@ export function caller(port: number, token: string): Call {
   return async <T>(method: 'GET' | 'POST', route: string, body?: unknown): Promise<T> => {
     let response: Response;
     try {
-      response = await fetch(`${origin}${route}`, { method, headers: { authorization: `Bearer ${token}`, origin, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      response = await fetch(`${origin}${route}`, { method, headers: { authorization: `Bearer ${token}`, origin, [WHOLE_CALL]: '1', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     } catch {
       throw new Refused(`The company is not running on this Mac: nothing answers on port ${port}. Call the start tool to start it, or in a terminal, in the app's folder: npm run live`);
     }

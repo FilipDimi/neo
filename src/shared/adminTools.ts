@@ -77,6 +77,59 @@ export const ADMIN_INPUT = {
   }),
 } satisfies Record<AdminTool, z.ZodType>;
 
+/**
+ * A copy of an input that keeps the fields it does not name, in every object it holds, and says of each field it does
+ * name what the original says. A list is made again only where it holds an object: what such a list is held to besides
+ * (a length) is left to the engine, which checks every call against `ADMIN_INPUT` whatever it was offered as.
+ */
+function passingOn(schema: z.ZodType): z.ZodType {
+  const said = <T extends z.ZodType>(made: T): T => (schema.description ? made.describe(schema.description) : made);
+  if (schema instanceof z.ZodObject) return said(z.looseObject(Object.fromEntries(Object.entries(schema.shape as z.ZodRawShape).map(([key, field]) => [key, passingOn(field as z.ZodType)]))));
+  if (schema instanceof z.ZodArray) {
+    const element = passingOn(schema.element as z.ZodType);
+    return element === schema.element ? schema : said(z.array(element));
+  }
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
+    const inner = passingOn(schema.unwrap() as z.ZodType);
+    if (inner === schema.unwrap()) return schema;
+    return said(schema instanceof z.ZodOptional ? inner.optional() : inner.nullable());
+  }
+  return schema;
+}
+
+/**
+ * The same inputs as a session is offered them, and as a call travels to the engine. The tools a chat has are loaded
+ * once, when the chat starts, and can be older than the engine they call: a field they do not know is not theirs to
+ * drop. They pass it on, and the engine takes it or refuses it by name (`untaken`).
+ */
+export const ADMIN_OFFERED = Object.fromEntries(ADMIN_TOOLS.map((name) => [name, passingOn(ADMIN_INPUT[name])])) as Record<AdminTool, z.ZodObject>;
+
+/**
+ * The header by which a chat's tools say that a setup call arrives whole: with every field it was given, the ones they
+ * do not know included. A copy of the tools from before they passed fields on sends none; its chat is told so in the
+ * answer, since what such a copy dropped never reaches the engine and cannot be refused there.
+ */
+export const WHOLE_CALL = 'x-setup-call-whole';
+
+/** A field of a call that its tool does not take: where it is (nothing at the top, or a place like gates[1]) and what is taken there. */
+export type Untaken = { field: string; where: string; takes: string[] };
+
+/** The fields of a call that its tool does not take, at any depth. Checking the call against the input alone drops them without a word. */
+export function untaken(schema: z.ZodType, value: unknown, where = ''): Untaken[] {
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) return untaken(schema.unwrap() as z.ZodType, value, where);
+  if (schema instanceof z.ZodArray) return Array.isArray(value) ? value.flatMap((held, index) => untaken(schema.element as z.ZodType, held, `${where}[${index}]`)) : [];
+  if (!(schema instanceof z.ZodObject) || typeof value !== 'object' || value === null || Array.isArray(value)) return [];
+  const shape = schema.shape as z.ZodRawShape;
+  return Object.entries(value).flatMap(([field, held]) => (Object.hasOwn(shape, field) ? untaken(shape[field] as z.ZodType, held, where ? `${where}.${field}` : field) : [{ field, where, takes: Object.keys(shape) }]));
+}
+
+/** What a tool answers to a call with fields it does not take. Nothing of the call is carried out: half of what was asked is not what was asked. */
+export function untakenRefusal(tool: string, fields: Untaken[]): string {
+  const place = (where: string) => where.replace(/\[\d+\]/g, '');
+  const takes = [...new Map(fields.map((entry) => [place(entry.where), entry.takes])).entries()].map(([where, names]) => `${where ? `In ${where} it` : 'It'} takes: ${names.join(', ')}.`);
+  return `${tool} does not take ${fields.map((entry) => `"${entry.field}"${entry.where ? ` (in ${entry.where})` : ''}`).join(', ')}. Nothing was changed. ${takes.join(' ')} If it is a field of a newer release, the company has to be restarted onto that release before it is taken.`;
+}
+
 export const ADMIN_DESCRIPTION: Record<AdminTool, string> = {
   company_setup: 'The company as it is set up now: every team with its lead, cap, repository and branches; every person with model, effort, tools and skills; the caps, the rules, each repository\'s gates, and the models, tools and skills that can be given. Read it before changing anything.',
   create_team: 'Create a team. Without a repository it works in plain folders. A led team gets its lead by hiring someone with lead: true.',

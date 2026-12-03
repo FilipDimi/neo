@@ -21,7 +21,7 @@ import { EARLIER_SHOWN, type TaskLine } from '../shared/view.ts';
 import { EFFORT_LABELS, MODEL_LABELS } from '../shared/prices.ts';
 import { Capability, Company, Effort, Gate, ModelTier, Repo, Service, type Task, Team, TeamRepo } from '../shared/types.ts';
 import { availableCapabilities, CAPABILITIES } from '../supervisor/blastRadius.ts';
-import { ADMIN_TOOLS } from '../shared/adminTools.ts';
+import { ADMIN_TOOLS, WHOLE_CALL } from '../shared/adminTools.ts';
 import { adminTool, checkGates, checkRepo, checkTeam } from '../supervisor/admin.ts';
 import { chat, messageEmployee } from '../supervisor/chat.ts';
 import { companyNow } from '../supervisor/companyNow.ts';
@@ -155,7 +155,10 @@ export function routes(app: FastifyInstance, options: { db: Db; dataDir: string;
     const tool = (request.params as { tool: string }).tool;
     if (!(ADMIN_TOOLS as readonly string[]).includes(tool)) throw new HttpError(404, `There is no setup tool ${tool}.`);
     try {
-      return { text: await adminTool(hireCtx(), tool, request.body ?? {}) };
+      const text = await adminTool(hireCtx(), tool, request.body ?? {});
+      // A copy of the tools from before they passed fields on has dropped what it did not know, and the engine cannot see what it never got: the chat is told, on every change it makes.
+      const whole = request.headers[WHOLE_CALL] !== undefined || tool === 'company_setup';
+      return { text: whole ? text : `${text} This chat's setup tools were loaded before the release the company runs now: a field they do not know is dropped before it gets here, and nothing says so. Check what is set above against what was asked, and reconnect the chat's neo tools to load the current ones.` };
     } catch (failure) {
       throw new HttpError(400, failure instanceof Error ? failure.message : String(failure));
     }

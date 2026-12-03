@@ -14,7 +14,7 @@ import { EFFORT_LABELS, MODEL_LABELS } from '../shared/prices.ts';
 import { skillSets, skillsInBrief } from '../shared/skills.ts';
 import { XCODE_BUILD_FOLDERS } from '../shared/teams.ts';
 import { countsCost } from '../shared/view.ts';
-import { ADMIN_INPUT, type AdminTool } from '../shared/adminTools.ts';
+import { ADMIN_INPUT, ADMIN_TOOLS, untaken, untakenRefusal, type AdminTool } from '../shared/adminTools.ts';
 import { Capability, Company, Effort, Team, TeamRepo, type Employee, type Gate, type Repo } from '../shared/types.ts';
 import { CAPABILITIES } from './blastRadius.ts';
 import { tidy, unusable } from '../git/ownership.ts';
@@ -114,6 +114,17 @@ export function checkGates(db: Db, repo: Repo, gates: Gate[]): void {
   if (held.length > 0) throw new Error(`Unfinished work still names a gate this would take away: ${[...new Set(held)].join('; ')}. Keep the gate under that name until the work is done, or stop the work first.`);
 }
 
+/** Which of these folders and files the repository has on none of these branches. */
+async function absentOn(repo: Repo, refs: string[], entries: string[]): Promise<string[]> {
+  const absent: string[] = [];
+  for (const entry of entries.map(tidy)) {
+    const held = await Promise.all(refs.map(async (ref) => (await git(repo.path, ['ls-tree', '--name-only', ref, '--', entry])).out));
+    // An answer that names the entry is git saying it is there; anything else (nothing, or a branch it does not know) is not.
+    if (!held.some((out) => out.split('\n').some((line) => line === entry || line.startsWith(`${entry}/`)))) absent.push(entry);
+  }
+  return absent;
+}
+
 /**
  * Said after gates are set: the folders they name that the repository does not have, on the branch it is at or on any
  * a team works from. Nothing is refused (a folder may be still to be made), but a misspelt one would have its gate
@@ -122,15 +133,23 @@ export function checkGates(db: Db, repo: Repo, gates: Gate[]): void {
 async function absentGatePaths(db: Db, repo: Repo, gates: Gate[]): Promise<string> {
   const refs = [...new Set(['HEAD', ...store.allTeams(db).flatMap((team) => team.repos.filter((entry) => entry.repoId === repo.id).map((entry) => entry.baseBranch))])];
   const absent: string[] = [];
-  for (const gate of gates) {
-    for (const entry of (gate.paths ?? []).map(tidy)) {
-      const held = await Promise.all(refs.map(async (ref) => (await git(repo.path, ['ls-tree', '--name-only', ref, '--', entry])).out));
-      // An answer that names the entry is git saying it is there; anything else (nothing, or a branch it does not know) is not.
-      if (!held.some((out) => out.split('\n').some((line) => line === entry || line.startsWith(`${entry}/`)))) absent.push(`"${entry}" (gate ${gate.name})`);
-    }
-  }
+  for (const gate of gates) absent.push(...(await absentOn(repo, refs, gate.paths ?? [])).map((entry) => `"${entry}" (gate ${gate.name})`));
   if (absent.length === 0) return '';
   return ` The repository has no ${absent.join(', ')}, on the branch it is at or on any a team works from. A gate is run only for work that changes something in the folders it names, so check the spelling; a folder that is still to be made is fine.`;
+}
+
+/**
+ * Said after a team is given its folders, its repository or its branch: the folders the repository does not have on
+ * the branch the team works from. Nothing is refused (a folder may be still to be made), but a misspelt one holds the
+ * team's tasks to a folder that is not there and leaves the real one nobody's, and nothing else would ever say so.
+ */
+async function absentFolders(db: Db, team: Team): Promise<string> {
+  const where = team.repos[0];
+  const repo = where ? store.getRepo(db, where.repoId) : undefined;
+  if (!where || !repo || !where.owns?.length) return '';
+  const absent = await absentOn(repo, [where.baseBranch], where.owns);
+  if (absent.length === 0) return '';
+  return ` The repository has no ${absent.map((entry) => `"${entry}"`).join(', ')} on ${where.baseBranch}, the branch the team works from. A team's tasks are held to its folders, and a change to them by another team goes to its lead, so check the spelling; a folder that is still to be made is fine.`;
 }
 
 /** What is set on a gate besides its command, as the setup says it. */
@@ -224,6 +243,9 @@ export function companySetup(ctx: HireCtx): string {
 export async function adminTool(ctx: HireCtx, name: string, raw: unknown): Promise<string> {
   const { db } = ctx;
   const at = ctx.now;
+  // A field the tool does not take is refused before anything is done: checked against the input alone it would be dropped, and the call carried out without it.
+  const strange = (ADMIN_TOOLS as readonly string[]).includes(name) ? untaken(ADMIN_INPUT[name as AdminTool], raw) : [];
+  if (strange.length > 0) throw new Error(untakenRefusal(name, strange));
   switch (name as AdminTool) {
     case 'company_setup':
       return companySetup(ctx);
@@ -232,13 +254,15 @@ export async function adminTool(ctx: HireCtx, name: string, raw: unknown): Promi
       const draft: Team = Team.parse({ ...TEAM_DEFAULTS, id: store.newId(), name: input.name, purpose: input.purpose ?? '' });
       const team = await checkTeam(db, withFields(db, draft, input));
       apply(db, (tx) => tx.emit({ kind: 'team_changed', team }), at);
-      return `Created the team ${describeTeam(db, team)}.${team.selfManaged ? '' : ' Hire its lead with lead: true.'}`;
+      return `Created the team ${describeTeam(db, team)}.${team.selfManaged ? '' : ' Hire its lead with lead: true.'}${await absentFolders(db, team)}`;
     }
     case 'update_team': {
       const input = ADMIN_INPUT.update_team.parse(raw);
       const team = await checkTeam(db, withFields(db, findTeam(db, input.team), input));
       apply(db, (tx) => tx.emit({ kind: 'team_changed', team }), at);
-      return `Changed the team. ${describeTeam(db, team)}.`;
+      // Only a call that gave the folders, or moved the team to where they may not be, is answered about them.
+      const moved = input.owns !== undefined || input.repo !== undefined || input.baseBranch !== undefined;
+      return `Changed the team. ${describeTeam(db, team)}.${moved ? await absentFolders(db, team) : ''}`;
     }
     case 'remove_team': {
       const team = findTeam(db, ADMIN_INPUT.remove_team.parse(raw).team);

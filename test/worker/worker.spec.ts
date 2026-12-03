@@ -186,6 +186,18 @@ describe('runWorker', () => {
     expect(sup.exitOf()?.sessionId).toBe('sess-9');
   });
 
+  it('hands the supervisor a setup field the tool does not name, as it was given: the engine refuses it by name, where the worker dropped it', async () => {
+    const gates = { repo: 'receipts', later: 1, gates: [{ name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null, checks: ['backend'] }] };
+    const runtime = fakeRuntime(async (turn) => {
+      await turn.engine('set_gates', gates);
+      // What a setup tool does name is still held to its kind before the supervisor is asked.
+      await turn.engine('set_gates', { repo: 'receipts', gates: [{ name: 'rust', command: 'cargo test', timeoutMinutes: 'forty', lock: null }] });
+      turn.say('Set.');
+    });
+    const sup = await run(runtime, supervisor(), { mode: 'route', engineTools: ['set_gates'] });
+    expect(sup.said.filter((m) => m.t === 'tool')).toEqual([expect.objectContaining({ name: 'set_gates', input: gates })]);
+  });
+
   it('a route run needs no report: it ends after its turn, and its last words are the summary', async () => {
     const runtime = fakeRuntime(async (turn) => {
       await turn.engine('create_task', { teamId: 't', title: 'T', brief: 'B', priority: 2, doneCondition: 'D', capUsd: 1 });

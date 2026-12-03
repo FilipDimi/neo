@@ -3,7 +3,7 @@
  * A brief, a review verdict and a done-report are tool calls with a schema, never parsed prose.
  */
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
-import { ADMIN_DESCRIPTION } from '../shared/adminTools.ts';
+import { ADMIN_DESCRIPTION, ADMIN_TOOLS } from '../shared/adminTools.ts';
 import { TOOL_INPUT, type EngineTool } from '../worker/protocol.ts';
 
 export type ToolReply = { ok: boolean; text: string };
@@ -40,13 +40,21 @@ export const TOOL_DESCRIPTION: Record<EngineTool, string> = {
   ...ADMIN_DESCRIPTION,
 };
 
+/**
+ * What the session's server checks a call against. A setup tool is given whole, as the object that keeps the fields it
+ * does not name: the SDK takes an object as it takes a plain shape, though its types name only the shape. Given as a
+ * shape, a misspelt field would be dropped here and reach the engine as a call that fits and changes nothing. Every
+ * other tool keeps to the fields it names.
+ */
+const checkedAgainst = (name: EngineTool) => ((ADMIN_TOOLS as readonly string[]).includes(name) ? TOOL_INPUT[name] : TOOL_INPUT[name].shape) as (typeof TOOL_INPUT)[EngineTool]['shape'];
+
 /** One definition per named tool. Exported so tests can call a handler without a model. */
 export function engineToolDefinitions(tools: EngineTools) {
   return tools.names.map((name) =>
     tool(
       name,
       TOOL_DESCRIPTION[name],
-      TOOL_INPUT[name].shape,
+      checkedAgainst(name),
       async (args: unknown) => {
         const reply = await tools.call(name, args);
         return { content: [{ type: 'text' as const, text: reply.text }], isError: !reply.ok };
