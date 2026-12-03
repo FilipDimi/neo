@@ -71,7 +71,7 @@ export function glance(store: Store, taskId: string, _now: Date): Glance | null 
   if (task.reviewRounds > 0) lines.push(review && mustFix > 0 ? `Sent back ${times}: ${who(review.employeeId)} found ${count(mustFix, 'thing')} that must be fixed.` : `Sent back ${times}.`);
 
   const gates = runs.findLast((run) => run.gateResults.length > 0)?.gateResults ?? [];
-  if (gates.length > 0) lines.push(`Checks last time: ${gates.map((gate) => `${gate.name} ${gate.exitCode === 0 ? 'passed' : 'failed'}`).join(', ')}.`);
+  if (gates.length > 0) lines.push(`Checks last time: ${gates.map((gate) => `${gate.name} ${gate.skipped ? 'not needed' : gate.exitCode === 0 ? 'passed' : 'failed'}`).join(', ')}.`);
 
   if (runs.length > 0) lines.push(countsCost(store.company) ? `${money(runs.reduce((sum, run) => sum + run.costUsd, 0))} of ${money(task.capUsd)} spent over ${count(runs.length, 'run')}.` : `${count(runs.length, 'run')} so far.`);
 

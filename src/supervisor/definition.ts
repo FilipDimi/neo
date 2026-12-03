@@ -160,7 +160,8 @@ export function findingLines(findings: Finding[]): string {
 export type TeamView = { team: Team; lead: Employee | null; members: Employee[]; gates?: string[]; /** What its gates check, for those that name their folders. */ gateChecks?: string };
 
 export function gateLines(results: GateResult[]): string {
-  return results.map((r) => `- ${r.name}: ${r.exitCode === 0 ? 'passed' : 'FAILED'} (exit ${r.exitCode})${r.output.trim() ? `\n\`\`\`\n${r.output.trim().slice(-1500)}\n\`\`\`` : ''}`).join('\n');
+  // A gate that was not needed did not run: it is not said to have passed.
+  return results.map((r) => (r.skipped ? `- ${r.name}: not needed. ${r.output.trim()}` : `- ${r.name}: ${r.exitCode === 0 ? 'passed' : 'FAILED'} (exit ${r.exitCode})${r.output.trim() ? `\n\`\`\`\n${r.output.trim().slice(-1500)}\n\`\`\`` : ''}`)).join('\n');
 }
 
 /** Work reaches a reviewer with a failing gate only one way: its author was sent back for that gate once, and it still fails. */

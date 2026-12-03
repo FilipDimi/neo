@@ -17,7 +17,7 @@ import { countsCost } from '../shared/view.ts';
 import { ADMIN_INPUT, type AdminTool } from '../shared/adminTools.ts';
 import { Capability, Company, Effort, Team, TeamRepo, type Employee, type Gate, type Repo } from '../shared/types.ts';
 import { CAPABILITIES } from './blastRadius.ts';
-import { unusable } from '../git/ownership.ts';
+import { tidy, unusable } from '../git/ownership.ts';
 import { repoProblem } from './health.ts';
 import { currentContract, issueContractVersion } from './record.ts';
 import { dirOf } from './recordFiles.ts';
@@ -85,7 +85,17 @@ export async function checkRepo(db: Db, given: Repo): Promise<Repo> {
   if (store.allRepos(db).some((other) => other.id !== repo.id && other.path === repo.path)) throw new Error(`${repo.path} is already registered.`);
   const problem = await repoProblem(repo.path);
   if (problem && !/progress|lock/.test(problem)) throw new Error(`${repo.path}: ${problem}.`);
+  // However a repository comes to have its gates (registered with them, or given them later), each names real folders or none.
+  checkGatePaths(repo.gates);
   return repo;
+}
+
+/** A gate is run only for work that changes something in the folders it names: an entry that names nothing would have it never run. */
+function checkGatePaths(gates: Gate[]): void {
+  for (const gate of gates) {
+    const bad = unusable(gate.paths ?? []);
+    if (bad.length > 0) throw new Error(`The gate "${gate.name}" checks ${bad.map((entry) => `"${entry}"`).join(', ')}, which names no folder or file of the repository. Give each as a path from the top of the repository (ios, docs/contract), with no pattern in it; leave paths out for a gate that checks everything.`);
+  }
 }
 
 /** Where a repository keeps the record, in a few words: for the setup and for the answer of `set_record`. */
@@ -97,15 +107,30 @@ function recordOf(db: Db, repo: Repo): string {
 
 /** A gate that unfinished work names stays, under its name: taken away or renamed, that work would have nothing to pass. */
 export function checkGates(db: Db, repo: Repo, gates: Gate[]): void {
-  // A gate is run only for work that changes something in the folders it names: an entry that names nothing would have it never run.
-  for (const gate of gates) {
-    const bad = unusable(gate.paths ?? []);
-    if (bad.length > 0) throw new Error(`The gate "${gate.name}" checks ${bad.map((entry) => `"${entry}"`).join(', ')}, which names no folder or file of the repository. Give each as a path from the top of the repository (ios, docs/contract), with no pattern in it; leave paths out for a gate that checks everything.`);
-  }
+  checkGatePaths(gates);
   const names = new Set(gates.map((gate) => gate.name));
   const open = store.listTasks(db).filter((task) => task.repoId === repo.id && task.state !== 'done' && task.state !== 'failed');
   const held = open.flatMap((task) => task.gates.filter((name) => !names.has(name)).map((name) => `"${task.title}" names the gate "${name}"`));
   if (held.length > 0) throw new Error(`Unfinished work still names a gate this would take away: ${[...new Set(held)].join('; ')}. Keep the gate under that name until the work is done, or stop the work first.`);
+}
+
+/**
+ * Said after gates are set: the folders they name that the repository does not have, on the branch it is at or on any
+ * a team works from. Nothing is refused (a folder may be still to be made), but a misspelt one would have its gate
+ * never run, and nothing else would ever say so.
+ */
+async function absentGatePaths(db: Db, repo: Repo, gates: Gate[]): Promise<string> {
+  const refs = [...new Set(['HEAD', ...store.allTeams(db).flatMap((team) => team.repos.filter((entry) => entry.repoId === repo.id).map((entry) => entry.baseBranch))])];
+  const absent: string[] = [];
+  for (const gate of gates) {
+    for (const entry of (gate.paths ?? []).map(tidy)) {
+      const held = await Promise.all(refs.map(async (ref) => (await git(repo.path, ['ls-tree', '--name-only', ref, '--', entry])).out));
+      // An answer that names the entry is git saying it is there; anything else (nothing, or a branch it does not know) is not.
+      if (!held.some((out) => out.split('\n').some((line) => line === entry || line.startsWith(`${entry}/`)))) absent.push(`"${entry}" (gate ${gate.name})`);
+    }
+  }
+  if (absent.length === 0) return '';
+  return ` The repository has no ${absent.join(', ')}, on the branch it is at or on any a team works from. A gate is run only for work that changes something in the folders it names, so check the spelling; a folder that is still to be made is fine.`;
 }
 
 /** What is set on a gate besides its command, as the setup says it. */
@@ -267,14 +292,14 @@ export async function adminTool(ctx: HireCtx, name: string, raw: unknown): Promi
       const input = ADMIN_INPUT.add_repository.parse(raw);
       const repo = await checkRepo(db, { id: store.newId(), path: input.path, gates: input.gates ?? [] });
       apply(db, (tx) => tx.emit({ kind: 'repo_changed', repo }), at);
-      return `Registered ${repo.path} (id ${repo.id}) with ${repo.gates.length === 0 ? 'no gates yet' : `the gate${repo.gates.length === 1 ? '' : 's'} ${repo.gates.map((gate) => gate.name).join(', ')}`}. Give it to a team with update_team (repo and baseBranch).`;
+      return `Registered ${repo.path} (id ${repo.id}) with ${repo.gates.length === 0 ? 'no gates yet' : `the gate${repo.gates.length === 1 ? '' : 's'} ${repo.gates.map((gate) => gate.name).join(', ')}`}. Give it to a team with update_team (repo and baseBranch).${await absentGatePaths(db, repo, repo.gates)}`;
     }
     case 'set_gates': {
       const input = ADMIN_INPUT.set_gates.parse(raw);
       const repo = findRepo(db, input.repo);
       checkGates(db, repo, input.gates);
       apply(db, (tx) => tx.emit({ kind: 'repo_changed', repo: { ...repo, gates: input.gates } }), at);
-      return `Gates of ${repo.path}: ${input.gates.map((gate) => `${gate.name} (${gateFacts(gate)})`).join('; ') || 'none'}.`;
+      return `Gates of ${repo.path}: ${input.gates.map((gate) => `${gate.name} (${gateFacts(gate)})`).join('; ') || 'none'}.${await absentGatePaths(db, repo, input.gates)}`;
     }
     case 'set_record': {
       const input = ADMIN_INPUT.set_record.parse(raw);

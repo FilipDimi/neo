@@ -82,6 +82,24 @@ describe("Morpheus's tools", () => {
     expect(store.getRepo(db, 'receipts')!.gates).toHaveLength(2);
   });
 
+  it('says so when a gate is given a folder the repository does not have, where a misspelt name would have it never run', async () => {
+    const { use, repoPath } = setup();
+    const gate = { name: 'docs', command: 'true', timeoutMinutes: 5, lock: null };
+    expect(await use('set_gates', { repo: repoPath, gates: [{ ...gate, paths: ['README.md'] }] })).not.toMatch(/has no/);
+    expect(await use('set_gates', { repo: repoPath, gates: [{ ...gate, paths: ['README.md', 'dcos/'] }, { name: 'all', command: 'true', timeoutMinutes: 5, lock: null }] })).toMatch(
+      /Gates of .*: docs \(5 min, checks README\.md, dcos\/?\); all \(5 min\)\. The repository has no "dcos" \(gate docs\), on the branch it is at or on any a team works from\. A gate is run only for work that changes something in the folders it names, so check the spelling; a folder that is still to be made is fine\./,
+    );
+  });
+
+  it('refuses such a gate when a repository is registered with it too, where it would be taken and then never run', async () => {
+    const { db, use } = setup();
+    const second = gitRepo();
+    const gate = { name: 'rust', command: 'cargo test', timeoutMinutes: 40, lock: null };
+    await expect(use('add_repository', { path: second, gates: [{ ...gate, paths: ['backend/**/*.rs'] }] })).rejects.toThrow(/The gate "rust" checks "backend\/\*\*\/\*\.rs", which names no folder or file of the repository/);
+    expect(store.allRepos(db).some((one) => one.path === second)).toBe(false);
+    expect(await use('add_repository', { path: second, gates: [{ ...gate, paths: ['backend'] }] })).toMatch(/Registered/);
+  });
+
   it('sets who decides cards first: the chief of staff on the user\'s behalf, or the user', async () => {
     const { db, use } = setup();
     expect(await use('company_setup', {})).toMatch(/Decisions come to the user\./);

@@ -227,6 +227,8 @@ describe('a task at a glance', () => {
     const kids = [task({ id: 'k1', parentId: 'task1', state: 'done' }), task({ id: 'k2', parentId: 'task1', state: 'running' })];
     const seen = at({ tasks: [task({ state: 'running', assigneeId: 'emp1', capUsd: 3, reviewRounds: 1 }), ...kids], runs: [earlier, live] });
     expect(seen.lines).toEqual(['Ada is working on it now: Building the results list of the search page.', '1 of 2 parts done.', 'Sent back once.', 'Checks last time: tests passed, lint failed.', '$0.75 of $3.00 spent over 2 runs.']);
+    const unneeded = run({ id: 'run0', outcome: 'done', endedAt: T0.toISOString(), gateResults: [{ name: 'tests', command: 'npm test', exitCode: 0, output: '', durationMs: 1 }, { name: 'ios', command: 'bash ios.sh', exitCode: 0, output: '', durationMs: 0, skipped: true }] });
+    expect(at({ tasks: [task({ state: 'running', assigneeId: 'emp1' })], runs: [unneeded] }).lines).toContain('Checks last time: tests passed, ios not needed.');
     expect(seen.report).toEqual({ by: 'Ada', text: 'Laid out the header. The list is next.' });
   });
 

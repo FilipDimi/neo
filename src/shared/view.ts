@@ -84,8 +84,11 @@ export const WHY: Record<Decision['kind'], string> = {
 function gatePart(task: Task, runs: Run[]): string {
   if (task.gates.length === 0) return '';
   const results = [...runs].reverse().find((run) => run.gateResults.length > 0)?.gateResults ?? [];
-  const passed = task.gates.filter((name) => results.some((r) => r.name === name && r.exitCode === 0)).length;
-  return passed === task.gates.length ? 'gates passed' : `gates ${passed}/${task.gates.length}`;
+  const held = (name: string) => results.filter((r) => r.name === name && r.exitCode === 0);
+  const passed = task.gates.filter((name) => held(name).length > 0);
+  if (passed.length < task.gates.length) return `gates ${passed.length}/${task.gates.length}`;
+  // A gate that was not needed does not hold the count back, and is not said to have passed.
+  return passed.some((name) => held(name).some((r) => !r.skipped)) ? 'gates passed' : 'no gate needed';
 }
 
 /** The third line of a board card. `runs` are the task's runs, oldest first. */

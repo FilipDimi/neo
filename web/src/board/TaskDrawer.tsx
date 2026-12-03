@@ -79,7 +79,7 @@ function feedLine(row: EventRow, nameOf: (id: string) => string): string | null 
     case 'run_ended':
       return `— the run ended: ${event.run.outcome}${event.run.reason ? ` (${event.run.reason})` : ''}`;
     case 'gate_finished':
-      return `— gate ${event.result.name}: ${event.result.exitCode === 0 ? 'passed' : `FAILED (exit ${event.result.exitCode})`}`;
+      return `— gate ${event.result.name}: ${event.result.skipped ? 'not needed' : event.result.exitCode === 0 ? 'passed' : `FAILED (exit ${event.result.exitCode})`}`;
     case 'decision_raised':
       return `— a decision was raised: ${event.decision.text}`;
     case 'decision_answered': {
@@ -370,8 +370,8 @@ export function TaskDrawer({ taskId, tab = 'feed', onClose }: { taskId: string; 
                 <div key={run.id} className="run">
                   <span>{`${run.mode} · ${nameOf(run.employeeId)} · ${run.outcome}${run.reason ? ` (${run.reason})` : ''}${priced ? ` · ${money(run.costUsd)}` : ''}`}</span>
                   {run.gateResults.map((gate, index) => (
-                    <span key={index} className={gate.exitCode === 0 ? 'gate ok' : 'gate bad'} title={gate.output}>
-                      {gate.name} {gate.exitCode === 0 ? 'passed' : 'failed'}
+                    <span key={index} className={gate.skipped ? 'gate' : gate.exitCode === 0 ? 'gate ok' : 'gate bad'} title={gate.output}>
+                      {gate.name} {gate.skipped ? 'not needed' : gate.exitCode === 0 ? 'passed' : 'failed'}
                     </span>
                   ))}
                   {/* What a review found, in the reviewer's order: the numbers are the ones its author answers by. */}

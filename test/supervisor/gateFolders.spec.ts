@@ -5,7 +5,7 @@ import { readEvents } from '../../src/db/apply.ts';
 import * as store from '../../src/db/store.ts';
 import type { Gate } from '../../src/shared/types.ts';
 import { inProcess, type InProcess } from '../fixtures/inProcess.ts';
-import { staged, type Scene } from '../fixtures/staged.ts';
+import { looked, staged, type Scene } from '../fixtures/staged.ts';
 import { employee, fileAt, gitIn, gitRepo, repo, team, world, type World } from '../helpers.ts';
 
 // Real git and real gates.
@@ -154,5 +154,72 @@ describe('landing on a branch another team moved', () => {
     await drain(setup, 6);
     expect(store.getTask(setup.w.db, made.id)?.mergedInto ?? null).toBeNull();
     expect(fileAt(setup.repoPath, 'team', 'ios/APP.md')).toBe('app');
+  });
+});
+
+describe('a gate that was not needed is not something anyone checked', () => {
+  // The gate fails whenever it is run, and checks only ios. The work changes the backend.
+  const never: Gate = { name: 'ios', command: 'false', timeoutMinutes: 1, lock: null, paths: ['ios'] };
+  function reviewed(review: (scene: Scene) => Promise<unknown>, mergeTarget: string | null = 'team'): Setup {
+    const repoPath = gitRepo(['team'], { 'README.md': 'hello\n', 'ios/APP.md': 'app\n', 'backend/API.md': 'api\n' });
+    const fixture = inProcess(
+      staged(async (s) => {
+        if (s.mode === 'review') return void (await review(s));
+        if (s.resumed) return;
+        s.write('backend/API.md', 'api, with a route\n');
+        await s.engine('report_done', { summary: 'A route.' });
+      }),
+    );
+    const w = (open = world(fixture.spawn, {
+      repos: [repo({ path: repoPath, gates: [never, { name: 'rust', command: 'true', timeoutMinutes: 1, lock: null, paths: ['backend'] }] })],
+      teams: [team({ selfManaged: true, repos: [{ repoId: 'repo1', baseBranch: 'team', mergeTarget }] })],
+      employees: [employee({ capabilities: ['read_files', 'run_commands', 'write_code'] }), employee({ id: 'emp2', name: 'Grace', capabilities: ['read_files'] })],
+    }));
+    return { w, fixture, repoPath };
+  }
+  const asked = (setup: Setup, gates: string[]) => setup.w.sup.createTask({ teamId: 'team1', assigneeId: 'emp1', reviewerId: 'emp2', title: 'Greet', brief: 'Write the greeting.', doneCondition: 'It greets.', gates });
+
+  it('refuses an approval that names nothing else, says why, and does not run the gate for it', async () => {
+    const replies: { ok: boolean; text: string }[] = [];
+    const setup = reviewed(async (s) => {
+      replies.push(await s.engine('submit_review', { verdict: 'approve', notes: '', checks: [{ gate: 'ios' }] }));
+      await s.engine('submit_review', { verdict: 'approve', notes: '', ...looked(s) });
+    });
+    const made = asked(setup, ['ios']);
+    await drain(setup);
+    expect(replies[0]).toMatchObject({ ok: false });
+    expect(replies[0]!.text).toMatch(/The gate "ios" was not run on this work: nothing it checks was changed\. It is not something you checked/);
+    expect(started(setup)).toEqual([]);
+    expect(store.getTask(setup.w.db, made.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    expect(store.runsOf(setup.w.db, made.id).find((run) => run.mode === 'review')).toMatchObject({ reason: 'approved', claimedGates: [] });
+  });
+
+  it('leaves it out of what an approval is recorded as having checked, named in the list or in the notes, and does not run it', async () => {
+    const setup = reviewed((s) => s.engine('submit_review', { verdict: 'approve', notes: 'The ios gate passes, and so does rust.', checks: [{ gate: 'ios' }, ...looked(s).checks] }));
+    const made = asked(setup, ['ios', 'rust']);
+    await drain(setup);
+    expect(store.getTask(setup.w.db, made.id)).toMatchObject({ state: 'done', mergedInto: 'team' });
+    const review = store.runsOf(setup.w.db, made.id).find((run) => run.mode === 'review')!;
+    expect(review.reason).toBe('approved');
+    expect(review.claimedGates).toEqual(['rust']);
+    expect(review.checks).toHaveLength(1);
+    // rust ran once, at the report. ios never did.
+    expect(started(setup)).toEqual(['rust']);
+  });
+
+  it('is told apart from a gate that passed where a reviewer and a merge card are shown the gates', async () => {
+    let prompt = '';
+    const setup = reviewed(async (s) => {
+      prompt = s.input.prompt;
+      await s.engine('submit_review', { verdict: 'approve', notes: '', ...looked(s) });
+    }, null);
+    asked(setup, ['ios', 'rust']);
+    await drain(setup);
+    expect(prompt).toMatch(/- ios: not needed\. Not run: it checks ios, and this work changes nothing there\./);
+    expect(prompt).not.toMatch(/ios: passed/);
+    expect(prompt).toMatch(/- rust: passed \(exit 0\)/);
+    const [card] = store.openDecisions(setup.w.db);
+    expect(card).toMatchObject({ kind: 'merge' });
+    expect(card!.text).toMatch(/Approved by Grace, gates green \(rust; not needed: ios\);/);
   });
 });

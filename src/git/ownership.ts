@@ -3,7 +3,7 @@
  * files, relative to the repository. An empty list owns everything.
  */
 // A folder is often written the way a pattern for it would be: "src/api/**" and "src/api/*" mean src/api.
-const tidy = (entry: string): string =>
+export const tidy = (entry: string): string =>
   entry
     .trim()
     .replace(/^\.\//, '')
@@ -20,9 +20,12 @@ export function nearness(entries: string[], file: string): number {
   return Math.max(-1, ...entries.map(tidy).filter((entry) => entry !== '' && within(tidy(file), entry)).map((entry) => entry.length));
 }
 
-/** True when one of the files is in the folders (or is one of the files) named. Naming none means everything. */
+/**
+ * True when one of the files is in the folders (or is one of the files) named. Naming none means everything, and so
+ * does an entry that names no folder (a pattern, say): read as nothing, what it is set on would never be checked.
+ */
 export function touches(files: string[], paths: string[] | undefined): boolean {
-  return !paths || paths.length === 0 || files.some((file) => owns(paths, file));
+  return !paths || paths.length === 0 || unusable(paths).length > 0 || files.some((file) => owns(paths, file));
 }
 
 /** True when one task could change a file the other owns: one entry is a path prefix of the other. */

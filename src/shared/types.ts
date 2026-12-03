@@ -131,6 +131,10 @@ export const Employee = z.object({
 });
 export type Employee = z.infer<typeof Employee>;
 
+/** What the lead of another team is asked about: its team, and the files the work changes in that team's folders. */
+export const OwnerAsked = z.object({ teamId: id, files: z.array(z.string()) });
+export type OwnerAsked = z.infer<typeof OwnerAsked>;
+
 export const Task = z.object({
   id,
   teamId: id,
@@ -190,7 +194,12 @@ export const Task = z.object({
    * What it changed in another team's folders that that team's lead approved: each file with what it held then. A
    * file changed again since is shown to that lead again.
    */
-  ownerApprovals: z.array(z.object({ teamId: id, by: id, at: iso, files: z.record(z.string(), z.string()) })).optional(),
+  ownerApprovals: z.array(z.object({ teamId: id, /** The lead who approved; absent when the user accepted it on a card. */ by: id.optional(), at: iso, files: z.record(z.string(), z.string()) })).optional(),
+  /**
+   * Set while the review the work is in is that of another team's lead, asked about what the work changes in that
+   * team's folders and shown no more: the team and those files. Such a review settles those files and nothing else.
+   */
+  ownerAsked: OwnerAsked.optional(),
   /** On one team's position in a design meeting: written alone, and never committed, gated, reviewed or merged. */
   meetingRole: z.literal('position').optional(),
   createdAt: iso,
@@ -311,6 +320,8 @@ export const Run = z.object({
   gateResults: z.array(GateResult),
   /** On a review: what the reviewer found. Absent on runs from before reviews gave findings. */
   findings: z.array(Finding).optional(),
+  /** On a review by another team's lead of what the work changes in that team's folders: the team, and the files it was shown. */
+  ownerReview: OwnerAsked.optional(),
   /** What its report or review said was checked and the engine found to hold. */
   checks: z.array(VerifiedCheck).optional(),
   /** The gates its report or review claimed; the engine runs each one itself. */

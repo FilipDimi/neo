@@ -355,6 +355,12 @@ describe('company, teams and people', () => {
     const repo = await call('POST', '/api/repos', { path: repoPath, gates: [{ name: 'tests', command: 'npm test', timeoutMinutes: 10, lock: null }] });
     expect(repo.status).toBe(200);
     expect((await call('POST', '/api/repos', { path: path.join(repoPath, 'nope'), gates: [] })).json.error).toMatch(/missing/);
+    // A gate whose folders are a pattern would be taken and then never run: it is refused wherever a gate is given.
+    const vague = { name: 'tests', command: 'npm test', timeoutMinutes: 10, lock: null, paths: ['src/**/*.ts'] };
+    const refused = await call('POST', '/api/repos', { path: gitRepo(), gates: [vague] });
+    expect(refused.status).toBe(400);
+    expect(refused.json.error).toMatch(/names no folder or file/);
+    expect((await call('PATCH', `/api/repos/${repo.json.repo.id}`, { gates: [vague] })).json.error).toMatch(/names no folder or file/);
     const made = await call('POST', '/api/teams', { name: 'Engineering iOS', purpose: 'Ships the app.', repos: [{ repoId: repo.json.repo.id, baseBranch: 'team', mergeTarget: null }] });
     expect(made.json.team).toMatchObject({ name: 'Engineering iOS', selfManaged: false, leadId: null, leaseMinutes: 15, maxReviewRounds: 3, mayPush: false, dailyCapUsd: 20 });
     expect((await call('POST', '/api/teams', { name: 'Bad', purpose: '', repos: [{ repoId: repo.json.repo.id, baseBranch: 'no-such-branch', mergeTarget: null }] })).json.error).toMatch(/no-such-branch/);

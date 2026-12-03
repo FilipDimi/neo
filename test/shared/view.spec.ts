@@ -48,6 +48,10 @@ describe('cardLine', () => {
     const authored = run({ outcome: 'done', diffLines: 412, gateResults: [{ name: 'tests', command: '', exitCode: 0, output: '', durationMs: 1 }] });
     expect(cardLine(task({ state: 'review', gates: ['tests'] }), [authored], [], now)).toBe('diff 412 lines · gates passed');
     expect(cardLine(task({ state: 'review' }), [run({ outcome: 'done', diffLines: 3 })], [], now)).toBe('diff 3 lines');
+    // A gate that was not needed does not hold the count back, and is not said to have passed.
+    const skipped = { name: 'ios', command: '', exitCode: 0, output: '', durationMs: 0, skipped: true };
+    expect(cardLine(task({ state: 'review', gates: ['tests', 'ios'] }), [run({ outcome: 'done', diffLines: 4, gateResults: [{ name: 'tests', command: '', exitCode: 0, output: '', durationMs: 1 }, skipped] })], [], now)).toBe('diff 4 lines · gates passed');
+    expect(cardLine(task({ state: 'review', gates: ['ios'] }), [run({ outcome: 'done', diffLines: 4, gateResults: [skipped] })], [], now)).toBe('diff 4 lines · no gate needed');
   });
 
   it('says why a blocked task is blocked and for how long the decision has been open', () => {

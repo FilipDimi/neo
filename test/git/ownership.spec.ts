@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { outside, overlaps, owns, unusable } from '../../src/git/ownership.ts';
+import { outside, overlaps, owns, touches, unusable } from '../../src/git/ownership.ts';
 
 describe('ownership', () => {
   it('treats src/api and src/api/routes.ts as overlapping, and src/api and src/apiary as separate', () => {
@@ -30,5 +30,15 @@ describe('ownership', () => {
   it('says which entries name no file or folder it can hold anyone to', () => {
     expect(unusable(['src/api', 'README.md', 'src/api/**', './docs/'])).toEqual([]);
     expect(unusable(['src/*.ts', '/etc/hosts', '../other', '.', '', 'src/**/test'])).toEqual(['src/*.ts', '/etc/hosts', '../other', '.', '', 'src/**/test']);
+  });
+
+  it('says whether some files are in the folders named, and takes an entry that names no folder for everything', () => {
+    expect(touches(['backend/API.md'], ['backend'])).toBe(true);
+    expect(touches(['backend/API.md'], ['ios', 'docs/contract'])).toBe(false);
+    expect(touches(['backend/API.md'], undefined)).toBe(true);
+    expect(touches(['backend/API.md'], [])).toBe(true);
+    // A pattern owns no file. Read as "nothing", whatever it is set on would never be checked: it is read as "everything".
+    expect(touches(['backend/API.md'], ['backend/**/*.md'])).toBe(true);
+    expect(touches(['backend/API.md'], ['ios', '../ios'])).toBe(true);
   });
 });

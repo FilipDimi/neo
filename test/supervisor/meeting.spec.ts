@@ -33,10 +33,10 @@ const people = [
 type Setup = { w: World; fixture: InProcess; repoPath: string };
 
 /** Rust serves an API that iOS and Web use, all in one repository whose contract is docs/contract. */
-function company(play: (scene: Scene) => Promise<void> | void, over: { maxReviewRounds?: number; gates?: Gate[] } = {}): Setup {
+function company(play: (scene: Scene) => Promise<void> | void, over: { maxReviewRounds?: number; gates?: Gate[]; owns?: boolean } = {}): Setup {
   const fixture = inProcess(staged(play));
   const repoPath = gitRepo(['track/rust', 'track/ios', 'track/web']);
-  const at = (branch: string) => [{ repoId: 'repo1', baseBranch: branch, mergeTarget: branch }];
+  const at = (branch: string) => [{ repoId: 'repo1', baseBranch: branch, mergeTarget: branch, ...(over.owns ? { owns: [branch.replace('track/', '')] } : {}) }];
   const w = (open = world(fixture.spawn, {
     company: { chiefOfStaffId: 'neo' },
     repos: [repo({ path: repoPath, contract: { paths: ['docs/contract'] }, gates: over.gates ?? [] })],
@@ -181,6 +181,17 @@ describe('a design meeting', () => {
     setup.w.sup.callMeeting('neo', call);
     await drain(setup);
     expect(seen.reviews.map((one) => one.who)).toEqual(['iOS lead', 'Web lead', 'iOS lead', 'Web lead']);
+    for (const again of [seen.reviews[2]!, seen.reviews[3]!]) expect(again.prompt).toMatch(/This work was sent back before\. What Web lead found then:[\s\S]*short_title is not required/);
+  });
+
+  it('shows a lead what it found last time in a company whose teams each name the folders they own', async () => {
+    const seen = nothingSeen();
+    const review = (s: Scene, round: number) => (round === 2 ? sendBack(s) : approve(s));
+    const setup = company(meeting(seen, review), { owns: true });
+    setup.w.sup.callMeeting('neo', call);
+    await drain(setup);
+    expect(seen.reviews.map((one) => one.who)).toEqual(['iOS lead', 'Web lead', 'iOS lead', 'Web lead']);
+    // A lead in a meeting reviews the design, not its own team's folders: what it found is everyone's to check.
     for (const again of [seen.reviews[2]!, seen.reviews[3]!]) expect(again.prompt).toMatch(/This work was sent back before\. What Web lead found then:[\s\S]*short_title is not required/);
   });
 

@@ -19,6 +19,7 @@ import { treeOf } from '../git/tree.ts';
 import { outside, owns, touches } from '../git/ownership.ts';
 import type { ToolReply } from '../runtime/tools.ts';
 import type { Decision, Employee, Finding, Gate, GateResult, Repo, Run, RunOutcome, RunRequest, Task, Team, TeamRepo } from '../shared/types.ts';
+import { OwnerAsked } from '../shared/types.ts';
 import { checkedLine, countsCost } from '../shared/view.ts';
 import { TOOL_INPUT, type Check } from '../worker/protocol.ts';
 import { validateProposal } from './briefing.ts';
@@ -568,14 +569,29 @@ export class Flow {
     if (verdict === 'send_back' && blocking.length === 0 && findings.length > 0) return { ok: false, text: 'You sent this back with nothing blocking in it. If one of your findings must be fixed before this lands, mark it blocking. If none must, approve.' };
     if (verdict === 'send_back' && findings.length === 0 && !notes.trim()) return { ok: false, text: 'You sent this back without saying what to fix. Give each thing as a finding: its file, what is wrong, why it matters and what would fix it.' };
     // What the reviewer says it checked counts only if it holds; an approval has to say something it checked.
-    const claims = this.host.verify(run, checks, notes);
-    if ('refused' in claims) return { ok: false, text: claims.refused };
+    const verified = this.host.verify(run, checks, notes);
+    if ('refused' in verified) return { ok: false, text: verified.refused };
+    // A gate the engine found not needed for this work did not run, so naming it says nothing was checked. It is left
+    // out of what the review claims, and is not run for the claim; a reviewer that wants it run asks for it (run_gate).
+    const lastWork = store.runsOf(this.db, task.id).findLast(authored);
+    const ranItself = store.getRun(this.db, run.id)?.askedGates ?? [];
+    const unneeded = verified.gates.filter((name) => lastWork?.gateResults.findLast((result) => result.name === name)?.skipped && !ranItself.some((result) => result.name === name));
+    const claims: Claims = unneeded.length === 0 ? verified : { ...verified, gates: verified.gates.filter((name) => !unneeded.includes(name)), fromProse: verified.fromProse.filter((name) => !unneeded.includes(name)) };
     // Something must be named, where there is anything to name: work with no repository that left no file is judged on its report.
     const citable = Boolean(this.site(task)) || hasFiles(folderOf(this.host.paths, task));
-    if (verdict === 'approve' && citable && claims.checks.length === 0 && claims.gates.length === 0) return { ok: false, text: 'An approval says what you checked: list at least one gate or file.' };
+    if (verdict === 'approve' && citable && claims.checks.length === 0 && claims.gates.length === 0)
+      return {
+        ok: false,
+        text:
+          unneeded.length > 0
+            ? `The gate "${unneeded[0]}" was not run on this work: nothing it checks was changed. It is not something you checked. List a file you read, a command you ran, or a gate that did run.`
+            : 'An approval says what you checked: list at least one gate or file.',
+      };
     // The verdict stays with the run: what a merge card says about the work is read from it, never from the fact that a review happened.
     this.verdicts.set(run.id, VERDICT[verdict]);
-    const record = { findings, checks: claims.checks, claimedGates: claims.gates, claimedFromProse: claims.fromProse };
+    // A review asked of another team's lead, about that team's folders only, is written down as that: what its verdict settles follows from it.
+    const owner = task.ownerAsked;
+    const record = { findings, checks: claims.checks, claimedGates: claims.gates, claimedFromProse: claims.fromProse, ...(owner ? { ownerReview: owner } : {}) };
     this.host.planRunEnd(run.id, 'done', VERDICT[verdict], record);
     if (verdict === 'approve') this.host.engineWork(task.id, () => this.approved(run, task, claims, record));
     else if (verdict === 'send_back')
@@ -585,6 +601,8 @@ export class Flow {
           findings.length > 0 ? `\n\nWhat ${reviewer} found:\n${findingLines(findings)}\n\nWork through them in order. Fix each one; if you are sure one is wrong, leave it and say why. In your report, answer each by its number: what you changed, or why you left it. The next review checks every one.` : ''
         }\n\nFix it, then call mcp__engine__report_done again.`,
         `${reviewer} has sent "${task.title}" back`,
+        true,
+        owner,
       );
     else
       this.change((tx, now) =>
@@ -596,6 +614,8 @@ export class Flow {
           text: `${reviewer} could not decide on "${task.title}": ${notes.trim() || '(no notes)'}${findings.length > 0 ? `\n\nWhat ${reviewer} found:\n${findingLines(findings)}` : ''}`,
           freeText: true,
           options: decisions.optionsFor('review'),
+          // "Accept as it is" on the card of another team's lead accepts what that lead was asked about, and no more.
+          ...(owner ? { subject: { owner } } : {}),
           // Leads who cannot agree a design are the chief of staff's to settle, not the user's.
           ...(task.meeting ? { toChief: true } : {}),
         }),
@@ -994,21 +1014,22 @@ export class Flow {
   }
 
   /**
-   * The lead of another team approved what the work changes in that team's folders. That is kept with the task, each
-   * file with what it holds; then whoever reviews the work next is asked, and when nobody is left it lands. False when
-   * the approval was not such a review.
+   * What the work changes in another team's folders is settled: that team's lead approved it (`by`), or the user
+   * accepted it on a card over that lead's review. That is kept with the task, each file with what it holds; then
+   * whoever reviews the work next is asked, and when nobody is left it lands. False when the review the work was in
+   * was not such a review. Read from what the task says it was asked, never from who answered or how the teams are
+   * set up now: a team that got another lead meanwhile would otherwise have this pass for a review of the whole work.
    */
-  private async ownerApproved(review: Run, task: Task): Promise<boolean> {
-    if (task.state === 'done' || task.state === 'failed') return false;
+  private async ownerApproved(task: Task, asked: OwnerAsked | undefined, by: string | null): Promise<boolean> {
+    if (!asked || task.state === 'done' || task.state === 'failed') return false;
     const site = this.site(task);
     const author = store.runsOf(this.db, task.id).findLast(authored);
-    const asked = site && author ? await this.ownerToAsk(task, author.employeeId) : null;
-    if (!site || !author || !asked || asked.owner.lead.id !== review.employeeId) return false;
+    if (!site || !author) return false;
     const held = await blobsAt(site.folder, asked.files);
     const files = Object.fromEntries(asked.files.map((file) => [file, held[file] ?? GONE]));
     this.change((tx, now) => {
-      const current = store.getTask(this.db, task.id)!;
-      tx.emit({ kind: 'task_changed', task: { ...current, ownerApprovals: [...(current.ownerApprovals ?? []), { teamId: asked.owner.team.id, by: review.employeeId, at: now.toISOString(), files }], updatedAt: now.toISOString() }, cause: 'edited' });
+      const { ownerAsked: _settled, ...current } = store.getTask(this.db, task.id)!;
+      tx.emit({ kind: 'task_changed', task: { ...current, ownerApprovals: [...(current.ownerApprovals ?? []), { teamId: asked.teamId, ...(by ? { by } : {}), at: now.toISOString(), files }], updatedAt: now.toISOString() }, cause: 'edited' });
     });
     await this.workAccepted(author, store.getTask(this.db, task.id)!);
     return true;
@@ -1093,7 +1114,7 @@ export class Flow {
     return reviewer !== undefined && !reviewer.fired;
   }
 
-  private sendBackForGate(task: Task, failed: GateResult, why = ''): void {
+  private sendBackForGate(task: Task, failed: GateResult, why = '', owner?: OwnerAsked): void {
     this.sendBack(
       task,
       `${why}The engine ran the gates on your work and "${failed.name}" failed (exit ${failed.exitCode}):\n\`\`\`\n${failed.output.trim().slice(-3000) || '(no output)'}\n\`\`\`\nFix it, then call mcp__engine__report_done again.${
@@ -1102,11 +1123,13 @@ export class Flow {
           : ''
       }`,
       `"${task.title}" failed its gate "${failed.name}"`,
+      true,
+      owner,
     );
   }
 
   /** Sends work back to its author: the same session resumes with the notes. Bounded: past the team's rounds it is a card. */
-  private sendBack(task: Task, firstTurn: string, what: string, acceptable = true): void {
+  private sendBack(task: Task, firstTurn: string, what: string, acceptable = true, owner?: OwnerAsked): void {
     const team = store.getTeam(this.db, task.teamId)!;
     const author = store.runsOf(this.db, task.id).filter(authored).at(-1);
     const rounds = task.reviewRounds + 1;
@@ -1125,7 +1148,8 @@ export class Flow {
           freeText: true,
           options: decisions.optionsFor(acceptable ? 'review' : 'briefing'),
           // What the author was to be told. "Send back" on this card sends it, whatever words go with the button.
-          subject: { firstTurn },
+          // Sent back by another team's lead: "Accept as it is" accepts what that lead was asked about, and no more.
+          subject: { firstTurn, ...(owner ? { owner } : {}) },
           // Leads who cannot agree a design are the chief of staff's to settle, not the user's.
           ...(task.meeting ? { toChief: true } : {}),
         });
@@ -1153,10 +1177,13 @@ export class Flow {
     // Only the review just before this piece of work: findings an older review made were settled by the one after it.
     // Reviews of the work as it now is do not count: on a meeting another lead may have approved it already, and that settles nothing of what was found before.
     const runs = store.runsOf(this.db, task.id);
-    const lastVerdict = runs.slice(0, Math.max(0, runs.findLastIndex(authored))).findLast((earlier) => earlier.mode === 'review' && (earlier.reason === VERDICT.send_back || earlier.reason === VERDICT.approve));
-    // What another team's lead found in its own folders is that lead's to check again, and nobody else's.
-    const ofOwner = (review: Run) => store.getEmployee(this.db, review.employeeId)?.teamId !== task.teamId && otherOwners(this.db, task).some((owner) => owner.lead.id === review.employeeId);
-    const before = lastVerdict?.reason === VERDICT.send_back && (lastVerdict.findings?.length ?? 0) > 0 && (shared ? lastVerdict.employeeId === reviewer.id : !ofOwner(lastVerdict)) ? lastVerdict : undefined;
+    const verdicts = runs.slice(0, Math.max(0, runs.findLastIndex(authored))).filter((earlier) => earlier.mode === 'review' && (earlier.reason === VERDICT.send_back || earlier.reason === VERDICT.approve));
+    // What another team's lead found in its own folders is that team's to check again, and nobody else's; and what the
+    // work's own reviewer found is not settled by such a lead's verdict in between. Each is shown the last verdict of
+    // its own kind, and which kind a review was is written on it: who gave it says nothing (a lead in a meeting, or a
+    // reviewer named on the task, may well lead a team that owns folders).
+    const lastVerdict = verdicts.findLast((earlier) => (shared ? earlier.ownerReview?.teamId === shared.owner.team.id : !earlier.ownerReview));
+    const before = lastVerdict?.reason === VERDICT.send_back && (lastVerdict.findings?.length ?? 0) > 0 ? lastVerdict : undefined;
     const parts = shared ? [] : this.partsOfTask(task.id).filter((child) => child.state === 'done');
     const nameOf = (id: string | null | undefined): string => (id && store.getEmployee(this.db, id)?.name) || 'someone';
     const material = {
@@ -1172,8 +1199,11 @@ export class Flow {
     };
     const firstTurn = buildFirstTurn({ task, mode: 'review', team, repo: site?.repo ?? null, teammates: [], remainingUsd: 0, material });
     this.change((tx, now) => {
-      const current = store.getTask(this.db, task.id)!;
+      // Whose review the work is in stays with the task while that review is open: what its verdict settles is read from there.
+      const { ownerAsked: was, ...rest } = store.getTask(this.db, task.id)!;
+      const current: Task = shared ? { ...rest, ownerAsked: { teamId: shared.owner.team.id, files: shared.files } } : rest;
       if (canTransition(current, 'reported_done')) decisions.move(tx, current, 'reported_done', now);
+      else if (shared || was) tx.emit({ kind: 'task_changed', task: { ...current, updatedAt: now.toISOString() }, cause: 'edited' });
       tx.emit({ kind: 'run_requested', request: store.newRequest({ taskId: task.id, mode: 'review', employeeId: reviewer.id, reason: 'review', firstTurn }, now) });
     });
   }
@@ -1188,7 +1218,11 @@ export class Flow {
   private async approved(review: Run, task: Task, claims: Claims, record: Partial<Run>): Promise<void> {
     const site = this.site(task);
     const author = store.runsOf(this.db, task.id).findLast(authored);
-    const passing = (results: GateResult[] | undefined, name: string) => results?.findLast((result) => result.name === name)?.exitCode === 0;
+    // A gate that was not needed did not run: its result proves nothing about the work.
+    const passing = (results: GateResult[] | undefined, name: string) => {
+      const last = results?.findLast((result) => result.name === name);
+      return last?.exitCode === 0 && !last.skipped;
+    };
     // A gate only named in the notes, that the engine already ran on this work, is not run again: the engine's result stands
     // (a lead may approve knowing a gate fails for a reason outside this part).
     const ranAlready = (name: string) => author?.gateResults.some((result) => result.name === name) ?? false;
@@ -1215,12 +1249,13 @@ export class Flow {
         const run = store.getRun(this.db, review.id);
         if (run?.outcome === 'running') this.host.planRunEnd(review.id, 'done', VERDICT.send_back, record);
         else if (run) this.change((tx) => tx.emit({ kind: 'run_ended', run: { ...run, reason: VERDICT.send_back }, teamId: task.teamId }));
-        return this.sendBackForGate(current, failed, claims.fromProse.includes(failed.name) ? `The review said the gate "${failed.name}" passes, so the engine ran it. ` : '');
+        // Still the review of another team's lead, if it was one: accepting the work over this gate settles that team's folders, not the whole.
+        return this.sendBackForGate(current, failed, claims.fromProse.includes(failed.name) ? `The review said the gate "${failed.name}" passes, so the engine ran it. ` : '', current.ownerAsked);
       }
     }
     const current = store.getTask(this.db, task.id);
     if (current?.meeting) return this.meetingApproved(review, current);
-    if (current && (await this.ownerApproved(review, current))) return;
+    if (current && (await this.ownerApproved(current, current.ownerAsked, review.employeeId))) return;
     return this.finish(task.id);
   }
 
@@ -1310,9 +1345,19 @@ export class Flow {
       this.change((tx, now) => decisions.raise(tx, this.db, now, { taskId: task.id, runId: lastRun?.id ?? null, employeeId: lastRun?.employeeId ?? null, kind: 'merge', text, options: decisions.optionsFor('merge'), subject: { target: to } }));
     if (!target) {
       const gates = lastRun?.gateResults ?? [];
-      const green = gates.length === 0 ? 'no gates' : gates.every((g) => g.exitCode === 0) ? `gates green (${gates.map((g) => g.name).join(', ')})` : 'gates NOT green';
+      // A gate that was not needed did not run: it is named apart, and is no part of what makes the work green.
+      const ran = gates.filter((g) => !g.skipped);
+      const unneeded = gates.filter((g) => g.skipped).map((g) => g.name);
+      const green =
+        gates.length === 0
+          ? 'no gates'
+          : ran.length === 0
+            ? `no gate needed (${unneeded.join(', ')})`
+            : ran.every((g) => g.exitCode === 0)
+              ? `gates green (${ran.map((g) => g.name).join(', ')}${unneeded.length > 0 ? `; not needed: ${unneeded.join(', ')}` : ''})`
+              : 'gates NOT green';
       // The card says how much stands behind the work, so Merge is never pressed on something nobody looked at without knowing it.
-      const checked = this.standing(task, green, gates.length);
+      const checked = this.standing(task, green, ran.length);
       // And what stands behind it, from what the engine verified only.
       const line = lastRun ? checkedLine(lastRun) : null;
       return ask(`Merge "${task.title}" into ${site.teamRepo.baseBranch}? ${checked[0]!.toUpperCase()}${checked.slice(1)}; the diff is ${lastRun?.diffLines ?? 0} lines. Merging there is outside the team's limits.${line ? ` ${line}.` : ''}`, site.teamRepo.baseBranch);
@@ -1574,7 +1619,15 @@ export class Flow {
       case 'complete': // Keep the branch: done, unmerged.
         return this.host.engineWork(task.id, () => this.complete(task.id));
       case 'accept':
-        if (decision.kind !== 'ownership') return this.host.engineWork(task.id, () => this.finish(task.id));
+        if (decision.kind !== 'ownership')
+          return this.host.engineWork(task.id, async () => {
+            // Accepted over the review of another team's lead: that settles what the work changes in that team's
+            // folders, and no more. Whoever reviews the work next is asked, and when nobody is left it lands.
+            const owner = OwnerAsked.safeParse(decision.subject?.owner);
+            const current = store.getTask(this.db, task.id);
+            if (owner.success && current && (await this.ownerApproved(current, owner.data, null))) return;
+            return this.finish(task.id);
+          });
         // The stray files are accepted: carry on from where the check stopped.
         return this.host.engineWork(task.id, async () => {
           const run = decision.runId ? store.getRun(this.db, decision.runId) : undefined;
